@@ -1,0 +1,8 @@
+apiVersion: v2
+name: photo-archive
+version: 0.1.0
+type: application
+dependencies:
+  - name: ksvc
+    version: "1.2.1"
+    repository: "oci://ghcr.io/enchantednatures/charts"

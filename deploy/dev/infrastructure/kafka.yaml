@@ -1,0 +1,145 @@
+
+# Kind fallback for managed Kafka mode: Kind has no Redpanda operator, so
+# deploy/dev/app-overlay reverts kafka_managed_cluster=true to this local
+# single-node StatefulSet. No functional change for the external Kafka path.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kafka
+---
+# Kafka in KRaft mode (no Zookeeper required)
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  namespace: kafka
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka
+  template:
+    metadata:
+      labels:
+        app: kafka
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: kafka
+        image: confluentinc/cp-kafka:7.5.0
+        ports:
+        - containerPort: 9092
+          name: plaintext
+        - containerPort: 9093
+          name: controller
+        env:
+        # KRaft mode configuration
+        - name: KAFKA_NODE_ID
+          value: "0"
+        - name: KAFKA_PROCESS_ROLES
+          value: "broker,controller"
+        - name: CLUSTER_ID
+          value: "MkU3OEVBNTcwNTJENDM2Qk"
+        - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+          value: "0@kafka-0.kafka.kafka.svc.cluster.local:9093"
+        - name: KAFKA_CONTROLLER_LISTENER_NAMES
+          value: "CONTROLLER"
+        - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+          value: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+        - name: KAFKA_INTER_BROKER_LISTENER_NAME
+          value: "PLAINTEXT"
+        # Listeners
+        - name: KAFKA_LISTENERS
+          value: "PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093"
+        - name: KAFKA_ADVERTISED_LISTENERS
+          value: "PLAINTEXT://kafka-0.kafka.kafka.svc.cluster.local:9092"
+        # Single-node replication settings
+        - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+          value: "1"
+        - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+          value: "1"
+        - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+          value: "1"
+        - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+          value: "true"
+        - name: KAFKA_DEFAULT_REPLICATION_FACTOR
+          value: "1"
+        - name: KAFKA_NUM_PARTITIONS
+          value: "3"
+        - name: KAFKA_HEAP_OPTS
+          value: "-Xmx512M -Xms512M"
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        livenessProbe:
+          tcpSocket:
+            port: 9092
+          initialDelaySeconds: 60
+          periodSeconds: 10
+          failureThreshold: 6
+          timeoutSeconds: 5
+        readinessProbe:
+          tcpSocket:
+            port: 9092
+          initialDelaySeconds: 20
+          periodSeconds: 5
+          failureThreshold: 3
+          timeoutSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: kafka
+spec:
+  selector:
+    app: kafka
+  ports:
+  - port: 9092
+    targetPort: 9092
+    name: plaintext
+  clusterIP: None
+---
+# Init Job to create the topic
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-topic-init
+  namespace: kafka
+spec:
+  ttlSecondsAfterFinished: 60
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: kafka-client
+        image: confluentinc/cp-kafka:7.5.0
+        command:
+        - /bin/bash
+        - -c
+        - |
+          until kafka-topics --bootstrap-server kafka.kafka.svc.cluster.local:9092 --list; do
+            echo "Waiting for Kafka..."
+            sleep 3
+          done
+          kafka-topics --bootstrap-server kafka.kafka.svc.cluster.local:9092 \
+            --create --if-not-exists \
+            --topic image-ingest \
+            --partitions 3 \
+            --replication-factor 1
+          # Analysis results and dead letters have their own topics: publishing
+          # back onto image-ingest would make the worker re-consume its output.
+          for topic in image-analyzed image-ingest-dlq; do
+            kafka-topics --bootstrap-server kafka.kafka.svc.cluster.local:9092 \
+              --create --if-not-exists \
+              --topic "$topic" \
+              --partitions 3 \
+              --replication-factor 1
+          done
+          echo "Topics image-ingest, image-analyzed, image-ingest-dlq created successfully"
+

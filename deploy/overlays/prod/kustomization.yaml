@@ -1,0 +1,133 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: photo
+
+resources:
+  - ../../base
+  # Added services register their self-contained per-environment deploy
+  # subtree here (written by `make add-service`):
+  # - ../../../services/<service>/deploy/overlays/prod
+  
+  - namespace.yaml
+  
+
+components:
+  
+  
+  - ../../components/postgres
+  
+  
+  - ../../components/grafana-dashboards
+  
+
+patches:
+  - target:
+      kind: HelmRelease
+      name: photo-archive
+    patch: |-
+      
+      # Patch individual fields, not the whole `scaling` map: replacing the map
+      # drops sibling keys (target, containerConcurrency, timeoutSeconds) that
+      # the base HelmRelease sets deliberately.
+      - op: replace
+        path: /spec/values/services/app/scaling/minScale
+        value: 0
+      - op: replace
+        path: /spec/values/services/app/scaling/maxScale
+        value: 32
+      
+      - op: replace
+        path: /spec/values/services/app/resources
+        value:
+          requests:
+            cpu: "2"
+            memory: "1Gi"
+          limits:
+            cpu: "2"
+            memory: "2Gi"
+
+      
+      # Chart-provisioned ObjectBucketClaims (ksvc 1.0.0 `objectBuckets`). The
+      # cluster bucket provisioner creates the bucket plus a claim-named Secret
+      # (AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY) and ConfigMap
+      # (BUCKET_HOST/BUCKET_PORT/BUCKET_NAME) in the release namespace.
+      - op: add
+        path: /spec/values/objectBuckets
+        value:
+          
+          postgres-backups:
+            storageClassName: "ceph-bucket"
+            endpointURL: "https://rook-ceph-rgw-store.rook-ceph.svc:443"
+            bucketName: "photo-archive-postgres-backups-prod"
+          
+          
+          app-data:
+            storageClassName: "ceph-bucket"
+            bucketName: "photo-archive-app-data-prod"
+            
+            objectStore:
+              name: "store"
+              namespace: "rook-ceph"
+            notifications:
+              put:
+                enabled: true
+            
+          
+      
+
+      
+      
+      - op: replace
+        path: /spec/values/kafka/sources/image-ingest/consumers
+        value: 32
+      - op: replace
+        path: /spec/values/kafka/sources/image-ingest/initialOffset
+        value: earliest
+      - op: replace
+        path: /spec/values/kafka/sources/image-ingest/delivery/retry
+        value: 2
+      - op: replace
+        path: /spec/values/kafka/sources/image-ingest/delivery/backoffDelay
+        value: "PT2S"
+      
+
+  
+  # Per-env CloudNativePG sizing (component base carries prod-leaning defaults).
+  - target:
+      kind: Cluster
+      name: "photo-archive-postgres"
+    patch: |-
+      - op: replace
+        path: /spec/instances
+        value: 3
+  # Per-env backup retention (ObjectStore base carries the prod default).
+  # The base carries the dev/Kind RustFS endpoint; prod routes backups to the
+  # Ceph RGW bucket provisioned by the chart (see the objectBuckets patch).
+  - target:
+      kind: ObjectStore
+      name: "photo-archive-postgres-backup-store"
+    patch: |-
+      - op: replace
+        path: /spec/retentionPolicy
+        value: "30d"
+      - op: replace
+        path: /spec/configuration/endpointURL
+        value: "https://rook-ceph-rgw-store.rook-ceph.svc:443"
+      - op: replace
+        path: /spec/configuration/destinationPath
+        value: "s3://photo-archive-postgres-backups-prod/"
+  
+  
+  # PgBouncer pooler instance count (see deploy/components/postgres/pooler).
+  - target:
+      kind: Pooler
+      name: "photo-archive-postgres-rw-pooler"
+    patch: |-
+      - op: replace
+        path: /spec/instances
+        value: 4
+  
+
+
+  

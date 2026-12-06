@@ -1,0 +1,111 @@
+# Backup stack for photo-archive-postgres
+# (Barman Cloud Plugin architecture, `method: plugin`).
+#
+# Three cooperating pieces:
+#   1. ObjectStore (this file)        — WHERE backups/WAL go and how long they live
+#   2. ScheduledBackup (this file)    — WHEN base backups are triggered
+#   3. Cluster spec.plugins           — WAL archiving attachment (postgres-cluster.yaml)
+#
+# Template variables used here (defined in cargo-generate.toml placeholders):
+#   project_name           — resource names, destination bucket
+#   backup_schedule        — cron expression (default "0 2 * * *", UTC)
+#   backup_retention_prod  — retention in days for the base default (default 30)
+#
+# Overlay patch points per environment:
+#   - ScheduledBackup spec.schedule            (e.g. more frequent in prod)
+#   - ObjectStore spec.retentionPolicy         (dev "30d" base; dev/staging lower)
+#   - ObjectStore spec.configuration.endpointURL / destinationPath
+#     (base carries the dev/Kind RustFS endpoint; per-env overlays patch the
+#     endpoint to the Ceph RGW, which is the production destination)
+#   - ScheduledBackup spec.suspend / spec.immediate (pause / first-backup-now)
+
+# =============================================================================
+# ObjectStore — backup storage backend
+# Schema: specs/001-cloudnative-postgres-backups/contracts/objectstore-crd-schema.md
+# CRD installed by barman-cloud plugin v0.11.0 (deploy/infrastructure/cnpg-operator).
+# CRD API group is `barmancloud.cnpg.io`; `barman-cloud.cloudnative-pg.io` is
+# the plugin name referenced from Cluster/ScheduledBackup, not the API group.
+# =============================================================================
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: "photo-archive-postgres-backup-store"
+  # No namespace key: the consuming overlay/Flux wiring owns placement.
+spec:
+  configuration:
+    # Must be an s3:// URI ending with a trailing slash (CRD validation).
+    destinationPath: "s3://photo-archive-postgres-backups/"
+
+    # Dev-only default: RustFS installed imperatively by
+    # deploy/dev/infrastructure/rustfs.yaml.liquid (namespace `rustfs`), which
+    # exists only in the local dev cluster. Per-env overlays patch this to the
+    # Ceph RGW endpoint for staging/prod (for plain AWS S3, remove endpointURL
+    # entirely and set s3Credentials.region instead).
+    endpointURL: "http://rustfs.rustfs.svc.cluster.local:9000"
+
+    # Credentials delivered by the chart-provisioned bucket claim: the bucket
+    # provisioner creates the Secret `photo-archive-postgres-backups`
+    # (same name as the ObjectBucketClaim) with the provisioner's standard
+    # access-key-id / secret-access-key entries. The bucket StorageClass used
+    # for backup buckets MUST set reclaimPolicy: Retain so pruning a claim
+    # cannot silently destroy backups.
+    s3Credentials:
+      accessKeyId:
+        name: "photo-archive-postgres-backups"
+        key: AWS_ACCESS_KEY_ID
+      secretAccessKey:
+        name: "photo-archive-postgres-backups"
+        key: AWS_SECRET_ACCESS_KEY
+
+    # WAL stream compression. CRD enum: bzip2|gzip|lz4|snappy|xz|zstd.
+    wal:
+      compression: gzip
+
+    # Base-backup compression. CRD enum: bzip2|gzip|snappy (no zstd here).
+    data:
+      compression: "gzip"
+
+  # Automatic deletion of old backups/WAL. Format ^[1-9][0-9]*[dwm]$.
+  # Base carries the prod value; overlays patch dev/staging down.
+  retentionPolicy: "30d"
+
+  # Sidecar tuning: keep the documented default retention check interval
+  # explicit; overlays may add sidecar resource limits per env.
+  instanceSidecarConfiguration:
+    retentionPolicyIntervalSeconds: 1800
+
+---
+# =============================================================================
+# ScheduledBackup — automated base-backup schedule
+# Schema: specs/001-cloudnative-postgres-backups/contracts/backup-crd-schema.md
+# =============================================================================
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: "photo-archive-postgres-backup"
+  # No namespace key: the consuming overlay/Flux wiring owns placement.
+spec:
+  # Cron expression (robfig/cron format, optional seconds field), UTC.
+  schedule: "0 2 * * *"
+
+  # `plugin` is required for the Barman Cloud Plugin; the legacy in-tree
+  # `barmanObjectStore` method is deprecated since CNPG 1.26.
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+    parameters:
+      # Must match the ObjectStore metadata.name above.
+      barmanObjectName: "photo-archive-postgres-backup-store"
+
+  # Target cluster (reference is immutable after creation).
+  cluster:
+    name: "photo-archive-postgres"
+
+  # Run backups on the primary: dev clusters are single-instance, so no
+  # standby may exist. Valid values: primary | prefer-standby.
+  target: primary
+
+  # backupOwnerReference omitted: CRD default is `none` (created Backup
+  # objects have no owner reference). Overlays may set `self` or `cluster`
+  # to tie Backup CR lifecycle to the schedule or the cluster.
+  # `suspend` / `immediate` omitted (default false); overlays may patch.

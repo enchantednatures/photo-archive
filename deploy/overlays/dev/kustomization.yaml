@@ -1,0 +1,206 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: photo
+
+resources:
+  - ../../base
+  # Added services register their self-contained per-environment deploy
+  # subtree here (written by `make add-service`):
+  # - ../../../services/<service>/deploy/overlays/dev
+  
+  - namespace.yaml
+  
+  
+  
+  # After creating the encrypted image pull secret (see
+  # image-pull-secret.sops.yaml.example), uncomment:
+  # - image-pull-secret.sops.yaml
+
+components:
+  
+  - ../../components/postgres
+  
+  
+  - ../../components/postgres-pooler
+  
+  
+  - ../../components/grafana-dashboards
+  
+
+patches:
+  - target:
+      kind: HelmRelease
+      name: photo-archive
+    # JSON6902 instead of a strategic-merge patch: the env list must be
+    # REPLACED wholesale (a strategic merge would name-merge it with the base).
+    patch: |-
+      - op: replace
+        path: /spec/values/services/app/image
+        value:
+          repository: "kind-registry-dev:5000/photo-archive"
+          tag: "dev"
+          
+      
+      # Patch individual fields, not the whole `scaling` map: replacing the map
+      # drops sibling keys (target, containerConcurrency, timeoutSeconds) that
+      # the base HelmRelease sets deliberately.
+      - op: replace
+        path: /spec/values/services/app/scaling/minScale
+        value: 0
+      - op: replace
+        path: /spec/values/services/app/scaling/maxScale
+        value: 4
+      
+      - op: replace
+        path: /spec/values/services/app/resources
+        value:
+          requests:
+            cpu: "1"
+            memory: "1Gi"
+          limits:
+            cpu: "1"
+            memory: "1500Mi"
+      # Replaces the base env list; must keep every base entry the app needs,
+      # including the gated S3 and PostgreSQL values.
+      - op: replace
+        path: /spec/values/services/app/env
+        value:
+          - name: APP_ENV
+            value: "development"
+          - name: APP__SERVER__PORT
+            value: "8080"
+          - name: APP__REDIS__URL
+            value: "redis://redis.redis.svc.cluster.local:6379"
+          
+          # Object storage mirrors the base claim contract: credentials come
+          # from the provisioner Secret "<project>-app-data", bucket identity
+          # from its ConfigMap. BUCKET_HOST/BUCKET_PORT must precede
+          # APP__S3__ENDPOINT for Kubernetes $(VAR) expansion.
+          - name: AWS_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-app-data"
+                key: AWS_ACCESS_KEY_ID
+          - name: AWS_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-app-data"
+                key: AWS_SECRET_ACCESS_KEY
+          - name: BUCKET_HOST
+            valueFrom:
+              configMapKeyRef:
+                name: "photo-archive-app-data"
+                key: BUCKET_HOST
+          - name: BUCKET_PORT
+            valueFrom:
+              configMapKeyRef:
+                name: "photo-archive-app-data"
+                key: BUCKET_PORT
+          - name: APP__S3__ENDPOINT
+            value: "http://$(BUCKET_HOST):$(BUCKET_PORT)"
+          - name: APP__S3__BUCKET
+            valueFrom:
+              configMapKeyRef:
+                name: "photo-archive-app-data"
+                key: BUCKET_NAME
+          - name: APP__S3__REGION
+            value: "us-east-1"
+          
+          - name: APP__TELEMETRY__OTLP_ENDPOINT
+            value: "http://otel-collector.observability.svc.cluster.local:4317"
+          - name: APP__TELEMETRY__SERVICE_NAME
+            value: "photo-archive-dev"
+          - name: APP__TELEMETRY__LOG_LEVEL
+            value: "debug"
+          - name: RUST_LOG
+            value: "debug,hyper=info,tower=info"
+          
+          # App DSN (postgresql://...) from the operator-generated
+          # <cluster>-app secret; consumed as APP__POSTGRES__URL.
+          - name: APP__POSTGRES__URL
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-postgres-app"
+                key: uri
+          
+          
+          # Route the sqlx pool through the PgBouncer Pooler service; the
+          # wholesale env replace above would otherwise drop the base entry.
+          - name: APP__POSTGRES__HOST
+            value: "photo-archive-postgres-rw-pooler"
+          
+          
+          - name: APP__KAFKA__BROKER_URL
+            value: "photo-archive-kafka:9093"
+          
+
+      
+      
+      - op: replace
+        path: /spec/values/kafka/sources/image-ingest/consumers
+        value: 4
+      - op: replace
+        path: /spec/values/kafka/sources/image-ingest/initialOffset
+        value: earliest
+      
+
+  
+  # Chart-created object buckets (ObjectBucketClaims); consumed by the CNPG
+  # ObjectStore (postgres-backups) and the app S3 env (app-data).
+  - target:
+      kind: HelmRelease
+      name: photo-archive
+    patch: |-
+      - op: add
+        path: /spec/values/objectBuckets
+        value:
+          postgres-backups:
+            storageClassName: "ceph-bucket"
+            endpointURL: "http://rook-ceph-rgw-store.rook-ceph.svc:80"
+            bucketName: "photo-archive-postgres-backups"
+          app-data:
+            storageClassName: "ceph-bucket"
+            bucketName: "photo-archive-app-data"
+            objectStore:
+              name: "store"
+              namespace: "rook-ceph"
+            notifications:
+              put:
+                enabled: true
+  
+
+  
+  # Per-env CloudNativePG sizing (component base carries prod-leaning defaults).
+  - target:
+      kind: Cluster
+      name: "photo-archive-postgres"
+    patch: |-
+      - op: replace
+        path: /spec/instances
+        value: 1
+  # Per-env ObjectStore settings: backup retention (base carries the prod
+  # default) and the Ceph RGW endpoint (base carries the RustFS dev value;
+  # the Kind-only overlay deploy/dev/app-overlay reverts it to RustFS).
+  - target:
+      kind: ObjectStore
+      name: "photo-archive-postgres-backup-store"
+    patch: |-
+      - op: replace
+        path: /spec/retentionPolicy
+        value: "7d"
+      - op: replace
+        path: /spec/configuration/endpointURL
+        value: "http://rook-ceph-rgw-store.rook-ceph.svc:80"
+  
+  
+  # PgBouncer pooler instance count (see deploy/components/postgres/pooler).
+  - target:
+      kind: Pooler
+      name: "photo-archive-postgres-rw-pooler"
+    patch: |-
+      - op: replace
+        path: /spec/instances
+        value: 1
+  
+

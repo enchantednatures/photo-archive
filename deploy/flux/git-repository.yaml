@@ -1,0 +1,14 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: photo-archive
+  namespace: flux-system
+spec:
+  interval: 1m
+  # Private repositories pull over SSH with a deploy key stored in the
+  # `git_auth_secret` Secret (identity / identity.pub / known_hosts);
+  # create it with `make git-auth`. Public repositories use HTTPS.
+  url: https://github.com/enchantednatures/photo-archive
+  ref:
+    branch: main
+  

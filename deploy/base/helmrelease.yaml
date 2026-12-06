@@ -1,0 +1,427 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: photo-archive
+  namespace: photo
+spec:
+  interval: 10m
+  chart:
+    spec:
+      # The source-controller builds this local chart and resolves the ksvc
+      # OCI dependency from deploy/chart/Chart.yaml/Chart.lock at reconcile.
+      chart: ./deploy/chart
+      sourceRef:
+        kind: GitRepository
+        name: photo-archive
+        namespace: flux-system
+      reconcileStrategy: Revision
+  
+  # A cold cluster must install Redpanda/Strimzi, the Topic, Broker, Trigger,
+  # KafkaSource, and the Knative Service (plus CNPG when enabled). Helm's 5m
+  # default times out on that first install, so give install/upgrade 10m.
+  install:
+    timeout: 10m
+  upgrade:
+    timeout: 10m
+  
+  
+  # Knative >=1.23 rejects valueFrom.fieldRef env vars; the ksvc chart's DLQ
+  # service hardcodes POD_NAME/POD_NAMESPACE via fieldRef. Strip the env list
+  # post-render — the event_display image does not need them.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: Service
+              name: "photo-archive-image-ingest-dlq"
+            patch: |-
+              - op: replace
+                path: /spec/template/spec/containers/0/env
+                value: []
+  
+  values:
+    global:
+      fullnameOverride: "photo-archive"
+      labels:
+        app.kubernetes.io/part-of: "photo-archive"
+
+    # DragonflyDB is disabled by default, but the key must exist in the base so
+    # environment overlays can enable it with a plain JSON6902 `replace`
+    # (`/spec/values/dragonfly/enabled`) instead of having to `add` the parent
+    # object first.
+    dragonfly:
+      enabled: false
+
+    # Named the services key `app` (non-empty) because kafka.sources.*.sink must
+    # reference a services key and the ksvc chart rejects an empty sink. An empty
+    # nameOverride makes the Knative Service name exactly fullnameOverride.
+    services:
+      app:
+        nameOverride: ""
+        image:
+          repository: "ghcr.io/enchantednatures/photo-archive"
+          tag: "latest"  # {"$imagepolicy": "flux-system:photo-archive:tag"}
+          
+        
+        scaling:
+          minScale: 0
+          maxScale: 32
+          target: 2
+          # Two concurrent decodes at ~400 MB peak each. The template default
+          # (100) would admit 100 simultaneous RAW decodes into a 2 GiB limit.
+          containerConcurrency: 2
+          timeoutSeconds: 300
+        
+        resources:
+          requests:
+            cpu: "2"
+            memory: "1Gi"
+          limits:
+            cpu: "2"
+            memory: "2Gi"
+        probes:
+          liveness:
+            path: /health/live
+            port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readiness:
+            path: /health/ready
+            port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          seccompProfile:
+            type: RuntimeDefault
+          capabilities:
+            drop:
+              - ALL
+        env:
+          - name: APP_ENV
+            value: "production"
+          - name: APP__SERVER__PORT
+            value: "8080"
+          - name: APP__REDIS__URL
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-secrets"
+                key: redis-url
+          
+          # Object storage is backed by the chart-created ObjectBucketClaim
+          # "<project>-app-data". The cluster's bucket provisioner publishes:
+          #   - Secret   "<project>-app-data" -> AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
+          #   - ConfigMap "<project>-app-data" -> BUCKET_HOST / BUCKET_PORT / BUCKET_NAME
+          # both in the release namespace.
+          - name: AWS_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-app-data"
+                key: AWS_ACCESS_KEY_ID
+          - name: AWS_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-app-data"
+                key: AWS_SECRET_ACCESS_KEY
+          # BUCKET_HOST/BUCKET_PORT must be declared BEFORE APP__S3__ENDPOINT:
+          # Kubernetes expands $(VAR) references using earlier env entries only.
+          - name: BUCKET_HOST
+            valueFrom:
+              configMapKeyRef:
+                name: "photo-archive-app-data"
+                key: BUCKET_HOST
+          - name: BUCKET_PORT
+            valueFrom:
+              configMapKeyRef:
+                name: "photo-archive-app-data"
+                key: BUCKET_PORT
+          - name: APP__S3__ENDPOINT
+            value: "http://$(BUCKET_HOST):$(BUCKET_PORT)"
+          - name: APP__S3__BUCKET
+            valueFrom:
+              configMapKeyRef:
+                name: "photo-archive-app-data"
+                key: BUCKET_NAME
+          - name: APP__S3__REGION
+            value: "us-east-1"
+          
+          - name: APP__TELEMETRY__OTLP_ENDPOINT
+            value: "http://otel-collector.observability.svc.cluster.local:4317"
+          - name: APP__TELEMETRY__SERVICE_NAME
+            value: "photo-archive"
+          
+          # App DSN (postgresql://...) from the operator-generated
+          # <cluster>-app secret; consumed as APP__POSTGRES__URL.
+          - name: APP__POSTGRES__URL
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-postgres-app"
+                key: uri
+          
+          # Route the sqlx pool through the PgBouncer Pooler service. The
+          # CNPG `uri` secret always points at <cluster>-rw, so the override
+          # swaps the host while keeping credentials from that same secret.
+          # The pooler hostname must be in the Cluster's
+          # spec.certificates.serverAltDNSNames for verify-full to pass.
+          - name: APP__POSTGRES__HOST
+            value: "photo-archive-postgres-rw-pooler"
+          
+          
+          # Chart-managed Kafka: Redpanda exposes a same-namespace Service
+          # named "<project>-kafka" on 9093; Strimzi exposes the bootstrap
+          # Service "<project>-kafka-kafka-bootstrap" on the plaintext 9092.
+          - name: APP__KAFKA__BROKER_URL
+            value: "photo-archive-kafka:9093"
+          # The consume topic comes from config/production.toml; these split the
+          # publish path off it. Without the split the worker publishes
+          # analysis results back onto the topic it consumes (self-triggering
+          # loop).
+          - name: APP__KAFKA__PUBLISH_TOPIC
+            value: "image-analyzed"
+          - name: APP__KAFKA__DLQ_TOPIC
+            value: "image-ingest-dlq"
+          
+        
+        # PostgreSQL server CA certificate. Generated and rotated automatically
+        # by the CloudNativePG operator (secret <cluster>-ca, key ca.crt);
+        # mounted at the path config/*.toml expects (ssl_root_cert_path).
+        volumeMounts:
+          - name: postgres-ca
+            mountPath: /etc/secrets/pg-ca
+            readOnly: true
+        volumes:
+          - name: postgres-ca
+            secret:
+              secretName: "photo-archive-postgres-ca"
+              items:
+                - key: ca.crt
+                  path: ca.crt
+        
+
+    
+
+    
+    kafka:
+      
+      # Managed mode renders a Strimzi or Redpanda cluster plus a Knative Kafka
+      # Broker and Trigger. The chart derives the Kafka bootstrap address from
+      # the cluster name/namespace, so neither the sources nor the broker config
+      # may set `bootstrapServers`; with the Broker enabled the KafkaSource sinks
+      # to the Broker (a Trigger routes to services.app), so `sink` must not be
+      # set.
+      cluster:
+        enabled: true
+        provider: "redpanda"
+        name: "photo-archive-kafka"
+        replicas: 1
+        storage:
+          size: "10Gi"
+          # Empty falls back to the cluster's default StorageClass.
+          storageClassName: "ceph-block"
+        resources:
+          requests:
+            cpu: "500m"
+            memory: "2Gi"
+          limits:
+            cpu: "2"
+            memory: "2.5Gi"
+        tls:
+          enabled: false
+        auth:
+          type: none
+        topics:
+          create: true
+          # 32 partitions matches the ingest KafkaSource consumer count; the
+          # chart creates topics at this width.
+          partitions: 32
+        
+        redpanda:
+          # Kyverno clusters commonly reject the operator's privileged tuning
+          # init container and pods without regular-container resources. Disable
+          # tuning and size every generated container explicitly. See
+          # deploy/kyverno/policyexception.yaml for the matching exception.
+          extraClusterSpec:
+            resources:
+              requests:
+                cpu: "500m"
+                memory: "2Gi"
+              limits:
+                cpu: "2"
+                memory: "2.5Gi"
+            config:
+              cluster:
+                auto_create_topics_enabled: true
+            console:
+              enabled: false
+            monitoring:
+              enabled: false
+            auth:
+              sasl:
+                enabled: false
+            statefulset:
+              initContainers:
+                tuning:
+                  tune_aio_events: false
+                  apply_host_tuners: false
+                configurator:
+                  resources:
+                    requests:
+                      cpu: "10m"
+                      memory: "64Mi"
+                    limits:
+                      memory: "128Mi"
+              podTemplate:
+                spec:
+                  containers:
+                    - name: sidecar
+                      resources:
+                        requests:
+                          cpu: "10m"
+                          memory: "256Mi"
+                        limits:
+                          memory: "512Mi"
+              sideCars:
+                resources:
+                  requests:
+                    cpu: "10m"
+                    memory: "256Mi"
+                  limits:
+                    memory: "512Mi"
+            post_install_job:
+              resources:
+                requests:
+                  cpu: "50m"
+                  memory: "64Mi"
+                limits:
+                  memory: "128Mi"
+            post_upgrade_job:
+              resources:
+                requests:
+                  cpu: "50m"
+                  memory: "64Mi"
+                limits:
+                  memory: "128Mi"
+        
+      broker:
+        enabled: true
+        config:
+          # The Broker's internal Kafka topic is the second hop between the
+          # KafkaSource and the Trigger. At the template default (3) it caps
+          # ingest throughput at 3 partitions regardless of maxScale.
+          topicPartitions: 32
+        delivery:
+          retry: 5
+          backoffPolicy: exponential
+          backoffDelay: "PT1S"
+      triggers:
+        image-ingest:
+          subscriber: "app"
+          delivery:
+            # Poison images must not occupy a pod for retry x 300s. Two
+            # attempts, then the dead-letter path.
+            retry: 2
+            backoffPolicy: exponential
+            backoffDelay: "PT1S"
+        
+        # Ceph RGW object events are published to their own Kafka topic. Filter
+        # on the S3 KafkaSource so the main trigger above is not duplicated and
+        # this trigger does not receive application events.
+        s3-events:
+          subscriber: "app"
+          filter:
+            # KafkaSource sets the CloudEvent source to
+            # /apis/v1/namespaces/<ns>/kafkasources/<name>#<topic>.
+            source: "/apis/v1/namespaces/photo/kafkasources/photo-archive-s3-events-kafka-source#photo-archive-app-data-put"
+          delivery:
+            retry: 5
+            backoffPolicy: exponential
+            backoffDelay: "PT1S"
+        
+      
+      sources:
+        image-ingest:
+          topic: "image-ingest"
+          consumerGroup: "image-ingest-workers"
+          
+          # One consumer goroutine per partition. This is the adapter's fan-out
+          # inside the single KafkaSource dispatcher pod, not a pod count.
+          consumers: 32
+          # `earliest` so a backfill published before the service scaled up is
+          # still processed. `latest` silently drops that backlog.
+          initialOffset: earliest
+          
+          delivery:
+            retry: 5
+            backoffPolicy: exponential
+            backoffDelay: "PT1S"
+          dlq:
+            enabled: true
+            image:
+              repository: "gcr.io/knative-releases/knative.dev/eventing/cmd/event_display"
+              tag: "v1.23.0"
+            scaling:
+              minScale: 0
+              maxScale: 2
+            resources:
+              requests:
+                cpu: "50m"
+                memory: "32Mi"
+              limits:
+                cpu: "200m"
+                memory: "128Mi"
+        
+        # Ceph RGW bucket notifications are published by Rook to this topic
+        # (the chart default for the app-data bucket's `put` event). The
+        # KafkaSource sinks to the Broker; the filtered `s3-events` Trigger
+        # routes it to the app. `dlq.env: []` opts out of the chart's
+        # POD_NAME/POD_NAMESPACE fieldRef env, which Knative >= 1.23 rejects.
+        s3-events:
+          topic: "photo-archive-app-data-put"
+          consumerGroup: "photo-archive-s3-events"
+          consumers: 1
+          initialOffset: latest
+          delivery:
+            retry: 5
+            backoffPolicy: exponential
+            backoffDelay: "PT1S"
+          dlq:
+            enabled: true
+            env: []
+            image:
+              repository: "gcr.io/knative-releases/knative.dev/eventing/cmd/event_display"
+              tag: "v1.23.0"
+            scaling:
+              minScale: 0
+              maxScale: 2
+            resources:
+              requests:
+                cpu: "50m"
+                memory: "32Mi"
+              limits:
+                cpu: "200m"
+                memory: "128Mi"
+        
+    
+
+    
+    # The ksvc chart validates that a PingSource sink references a services key,
+    # so the root sink `sink: "app"` is intentional: it targets the services.app
+    # Knative Service (there is no sink.uri or nested target path here). The
+    # PingSource event type is fixed by Knative at `dev.knative.sources.ping`;
+    # it is not configurable and no ceOverrides are set.
+    pingsources:
+      scheduled:
+        schedule: "30 2 * * *"
+        timezone: "UTC"
+        contentType: application/json
+        data: |
+          {"message":"dedup-reconcile"}
+        sink: "app"
+    
