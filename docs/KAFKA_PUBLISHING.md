@@ -21,7 +21,7 @@ During `cargo generate`, you specified:
 
 ```
 Enable Kafka event publishing? yes
-Kafka broker URL: photo-archive-kafka:9093
+Kafka broker URL: photo-archive-kafka-kafka-bootstrap:9092
 Kafka topic name: image-ingest
 CloudEvents event name: com.enchantednatures.photo.image.analyzed
 ```
@@ -329,7 +329,7 @@ EOF
 
 ### Prerequisites
 
-1. **Kafka Cluster**: Running and accessible at `photo-archive-kafka:9093`
+1. **Kafka Cluster**: Running and accessible at `photo-archive-kafka-kafka-bootstrap:9092`
 2. **Topic Provisioning**: Topic `image-ingest` exists with sufficient partitions
 3. **Network Policy**: Service can reach Kafka broker (firewall, security groups)
 4. **Monitoring**: Prometheus scraping `/metrics` endpoint
@@ -340,7 +340,7 @@ Recommended topic settings:
 
 ```bash
 kafka-topics --create \
-  --bootstrap-server photo-archive-kafka:9093 \
+  --bootstrap-server photo-archive-kafka-kafka-bootstrap:9092 \
   --topic image-ingest \
   --partitions 3 \
   --replication-factor 3 \
@@ -451,10 +451,10 @@ Fields:
 **Diagnosis**:
 ```bash
 # Check broker is running
-kafka-broker-api-versions --bootstrap-server photo-archive-kafka:9093
+kafka-broker-api-versions --bootstrap-server photo-archive-kafka-kafka-bootstrap:9092
 
 # Check network connectivity
-nc -zv photo-archive-kafka 9093
+nc -zv photo-archive-kafka-kafka-bootstrap 9092
 ```
 
 **Resolution**:
@@ -470,11 +470,11 @@ nc -zv photo-archive-kafka 9093
 **Diagnosis**:
 ```bash
 # List available topics
-kafka-topics --list --bootstrap-server photo-archive-kafka:9093
+kafka-topics --list --bootstrap-server photo-archive-kafka-kafka-bootstrap:9092
 ```
 
 **Resolution**:
-- Create topic: `kafka-topics --create --bootstrap-server photo-archive-kafka:9093 --topic image-ingest`
+- Create topic: `kafka-topics --create --bootstrap-server photo-archive-kafka-kafka-bootstrap:9092 --topic image-ingest`
 - Verify topic name matches config (`image-ingest`)
 - Check broker permissions
 
@@ -485,10 +485,10 @@ kafka-topics --list --bootstrap-server photo-archive-kafka:9093
 **Diagnosis**:
 ```bash
 # Check broker metrics
-kafka-consumer-groups --bootstrap-server photo-archive-kafka:9093 --group photo-archive --describe
+kafka-consumer-groups --bootstrap-server photo-archive-kafka-kafka-bootstrap:9092 --group photo-archive --describe
 
 # Check network latency
-ping photo-archive-kafka
+ping photo-archive-kafka-kafka-bootstrap
 ```
 
 **Resolution**:
@@ -504,7 +504,7 @@ ping photo-archive-kafka
 **Diagnosis**:
 ```bash
 # Check topic has messages
-kafka-console-consumer --bootstrap-server photo-archive-kafka:9093 \
+kafka-console-consumer --bootstrap-server photo-archive-kafka-kafka-bootstrap:9092 \
   --topic image-ingest \
   --from-beginning \
   --max-messages 1

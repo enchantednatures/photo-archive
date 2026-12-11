@@ -132,7 +132,7 @@ patches:
           
           
           - name: APP__KAFKA__BROKER_URL
-            value: "photo-archive-kafka:9093"
+            value: "photo-archive-kafka-kafka-bootstrap:9092"
           
 
       

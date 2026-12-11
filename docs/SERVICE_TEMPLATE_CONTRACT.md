@@ -120,7 +120,7 @@ Contract points:
 - S3: the project-level `<project>-app-data` Secret/ConfigMap (created by the
   chart's `objectBuckets` in the first-service release) is reused. Added
   services reference those names and must **not** declare `objectBuckets`.
-- Redis, telemetry, Kafka/Redpanda broker wiring, and the CNPG/Flagger/ARC
+- Redis, telemetry, Kafka/Strimzi broker wiring, and the CNPG/Flagger/ARC
   operators are read from the existing project manifests; there are no
   per-service copies.
 

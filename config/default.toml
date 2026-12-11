@@ -23,7 +23,7 @@ region = "us-east-1"
 
 
 [kafka]
-broker_url = "photo-archive-kafka:9093"
+broker_url = "photo-archive-kafka-kafka-bootstrap:9092"
 topic = "image-ingest"
 publish_topic = "image-analyzed"
 dlq_topic = "image-ingest-dlq"

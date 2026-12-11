@@ -362,7 +362,7 @@ Prerequisites:
 The app handler accepts the S3 notification JSON (`Records[]`) in addition to
 the normal ping payload. The chart marks the feature Experimental; authenticated
 or TLS Kafka notifications are not supported yet. Kind does not run Rook/RGW or
-the Redpanda operator, so `deploy/dev/app-overlay` removes the bucket claims and
+the Strimzi operator, so `deploy/dev/app-overlay` removes the bucket claims and
 this path is not exercised by `make local-up`.
 
 

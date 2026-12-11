@@ -25,8 +25,8 @@ This guide explains how to use Apache Kafka event sources with your Knative serv
 - **Topic**: `image-ingest`
 - **Consumer Group**: `image-ingest-workers`
 
-- **Managed Bootstrap Servers (derived)**: `photo-archive-kafka.<namespace>.svc.cluster.local:9093`
-- **App publisher URL**: `photo-archive-kafka:9093`
+- **Managed Bootstrap Servers (derived)**: `photo-archive-kafka-kafka-bootstrap.<namespace>.svc.cluster.local:9092`
+- **App publisher URL**: `photo-archive-kafka-kafka-bootstrap:9092`
 
 
 
@@ -60,17 +60,20 @@ To subscribe to multiple topics, create additional KafkaSource YAML files (see [
 
 ## Managed Kafka Cluster (opt-in)
 
-This project was generated with `kafka_managed_cluster=true` and
-`kafka_managed_provider=redpanda`. Instead of using an
+This project uses `kafka_managed_cluster=true` with
+`kafka_managed_provider=strimzi`. Instead of using an
 external Kafka cluster, the app chart deploys and manages Kafka in the
 application namespace.
 
 ### What gets rendered
 
-- **redpanda** cluster `<project>-kafka` (1 replica, 10Gi on
-  the `ceph-block` StorageClass, no TLS/SASL) plus the source
-  **Topic** (`image-ingest`). Set `kafka_storage_class` at generation time;
-  leave it empty to use the cluster's default StorageClass.
+- **Strimzi** Kafka cluster `<project>-kafka`: a `Kafka` resource plus a
+  `KafkaNodePool` with one combined controller/broker node (1 replica, 10Gi on
+  the `ceph-block` StorageClass, plaintext listener, no TLS/SASL). The chart
+  also creates the source **Topics** (`image-ingest`, plus the bucket
+  notification topic) as `KafkaTopic` resources at 32 partitions. The chart
+  derives replication factors from `kafka.cluster.replicas`; keep HA clusters
+  at 3 replicas (an odd controller quorum).
 - **Knative Kafka Broker** `<project>-kafka-broker` with its ConfigMap
   `<project>-kafka-broker-config`.
 - **Trigger** `<project>-image-ingest-trigger` that routes Broker events to
@@ -83,41 +86,36 @@ config do not set `bootstrapServers`, and the KafkaSource does not set `sink` â€
 the Broker is the sink and the Trigger routes events to the app.
 
 
-The Redpanda bootstrap Service is
-`<project>-kafka.<namespace>.svc.cluster.local:9093`, and the app receives
-`APP__KAFKA__BROKER_URL=<project>-kafka:9093`.
+The Strimzi bootstrap Service is
+`<project>-kafka-kafka-bootstrap.<namespace>.svc.cluster.local:9092`, and the
+app receives `APP__KAFKA__BROKER_URL=<project>-kafka-kafka-bootstrap:9092`.
 
 
 **Flow:** `Kafka topic -> KafkaSource -> Broker -> Trigger -> app Knative Service`
 
 ### Prerequisites
 
-1. The operator for `redpanda` is installed.
+1. The [Strimzi operator](https://strimzi.io/docs/operators/latest/deploying)
+   1.x is installed cluster-wide. The chart renders `kafka.strimzi.io/v1`
+   `KafkaNodePool`, `Kafka`, `KafkaTopic`, and (when SCRAM auth is enabled)
+   `KafkaUser` resources; KRaft and node pools are the default in Strimzi 1.x.
+   A quick cluster-wide install:
+
+   ```bash
+   kubectl create namespace strimzi
+   kubectl apply -f 'https://strimzi.io/install/latest?namespace=strimzi' -n strimzi
+   ```
+
 2. **Knative Kafka Broker/controller** installed (Eventing core + Kafka broker
    and source data planes).
 
-3. **Kyverno exception** when Kyverno runs with a privileged-container policy.
-   The Redpanda operator always injects a privileged `tuning` init container.
-   The generated `deploy/kyverno/policyexception.yaml` exempts the managed
-   cluster. Apply it **separately, outside the namespaced overlay**:
-
-   ```bash
-   kubectl apply -f deploy/kyverno/policyexception.yaml
-   ```
-
-   The exception **must live in Kyverno's configured exception namespace**
-   (the reference cluster sets `--exceptionNamespace=kyverno-system`), not the
-   application namespace. Adjust `metadata.namespace` if your install differs.
-
-4. **Healthy operators before the first reconcile.** The HelmRelease cannot
-   finish until both the `redpanda` operator and the Knative
+3. **Healthy operators before the first reconcile.** The HelmRelease cannot
+   finish until both the Strimzi operator and the Knative
    Kafka webhook are Ready:
 
    ```bash
-   # Operator namespace depends on how it was installed.
-   
-   kubectl get pods -n redpanda-system        # or -n redpanda / -n redpanda-operator
-   
+   # Strimzi Cluster Operator (namespace depends on how it was installed)
+   kubectl get pods -n strimzi
 
    # Knative Kafka webhook + controller (always knative-eventing)
    kubectl get pods -n knative-eventing -l app=kafka-webhook-eventing
@@ -131,6 +129,15 @@ The Redpanda bootstrap Service is
    for failing calls to `defaulting.webhook.kafka.eventing.knative.dev` /
    `validation.webhook.kafka.eventing.knative.dev`, then reschedule the pod
    (node affinity/anti-affinity) or repair the node before retrying.
+
+### Migrating an existing Redpanda release
+
+Changing `kafka.cluster.provider` from `redpanda` to `strimzi` on a release that
+already manages a Redpanda cluster makes Helm delete the `Redpanda` CR. The
+Redpanda operator then removes its workloads; broker PVCs may remain and need
+to be deleted manually if they are no longer needed. The Strimzi cluster starts
+with fresh volumes, so existing topic data is **not** carried over. Recreate the
+topics/backfill after the cutover.
 
 ### Cold start and Helm timeout
 
@@ -156,7 +163,7 @@ pods above before retrying. Non-managed projects keep Helm's default.
 
 - `deploy/overlays/dev`, `staging`, and `prod` keep the managed cluster/Broker
   and do not patch an external `bootstrapServers`.
-- `deploy/dev/app-overlay` is the **Kind fallback**: Kind has no Redpanda/Strimzi
+- `deploy/dev/app-overlay` is the **Kind fallback**: Kind has no Strimzi
   operator or Kafka Broker, so it removes `kafka.cluster`, `kafka.broker`, and
   `kafka.triggers`, restores the KafkaSource `bootstrapServers` to
   `kafka.kafka.svc.cluster.local:9092`, sets `sink: app`, and appends the local
@@ -194,7 +201,7 @@ Prerequisites: Rook's `CephBucketTopic`/`CephBucketNotification` CRDs and a
 the managed cluster is plaintext/no-auth by design, and authenticated or TLS
 notifications are not supported yet.
 
-Kind does not run Rook/RGW or the Redpanda operator, so `make local-up` does not
+Kind does not run Rook/RGW or the Strimzi operator, so `make local-up` does not
 exercise this path. `deploy/dev/app-overlay` removes the bucket claims.
 
 
@@ -688,7 +695,7 @@ pub async fn handle_failed_event(event: CloudEvent<FailedEventData>) -> Result<J
 
 
 With `kafka_managed_cluster=true` the KafkaSource bootstrap is derived from the
-chart-managed Redpanda cluster, so the external `bootstrapServers` patches in
+chart-managed Strimzi cluster, so the external `bootstrapServers` patches in
 the staging/prod overlays are not rendered. Those overlays still tune
 `consumers`, `initialOffset`, and delivery retries. See
 [Managed Kafka Cluster (opt-in)](#managed-kafka-cluster-opt-in).

@@ -21,8 +21,8 @@
 
 #
 # Bucket notifications are enabled: the cluster must have Rook Ceph with a
-# CephObjectStore and the bucket StorageClass, plus the chart-managed Kafka
-# operator (redpanda). The storage check below writes an
+# CephObjectStore and the bucket StorageClass, plus the Strimzi Kafka
+# operator. The storage check below writes an
 # object; the app's bucket_notifications_received_total metric proves the Rook
 # notification reached the s3-events KafkaSource/Trigger.
 

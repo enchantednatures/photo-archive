@@ -8,7 +8,7 @@ A production-ready Rust microservice for Knative Serverless and FluxCD GitOps, w
 - 📨 **Kafka Event Source**: Knative KafkaSource for consuming Kafka events
 - 🔁 **Topic-Per-Source Pattern**: One KafkaSource per topic for independent scaling
 - ⚰️ **Dead Letter Queue**: Automatic DLQ handling for failed events
-- 🐉 **Managed Kafka**: Chart-rendered Redpanda cluster, Knative Kafka Broker, and Trigger
+- 🐉 **Managed Kafka**: Chart-rendered Strimzi Kafka cluster, Knative Kafka Broker, and Trigger
 - 🪣 **Bucket Notifications**: Ceph RGW object events published to Kafka and routed to the app
 - 📤 **Kafka Event Publishing**: Non-blocking event publishing from HTTP handlers
 - 🔄 **CloudEvents Standard**: Full CloudEvents 1.0 support via the `axum-cloudevents` crate from your private Kellnr registry
@@ -149,17 +149,18 @@ See `docs/STORAGE.md` for the full contract and the external-S3 escape hatch.
 
 ## Kafka Event Source
 
-This project was generated with `kafka_managed_cluster=true` and
-`kafka_managed_provider=redpanda`, so the app chart deploys
-Kafka itself: a **redpanda cluster**
+This project uses a chart-managed **Strimzi** Kafka cluster
+(`kafka_managed_provider=strimzi`), so the app chart deploys Kafka itself:
+a **Kafka** cluster plus `KafkaNodePool` and source `KafkaTopic`
 (`photo-archive-kafka`), a **Knative Kafka Broker**
 (`photo-archive-kafka-broker`), a **Trigger** routing
 `image-ingest` to the app, and the **KafkaSource**.
 
 
-The Redpanda bootstrap Service is
-`photo-archive-kafka:9093`, and the app's
-`APP__KAFKA__BROKER_URL` uses the same short name.
+The Strimzi bootstrap Service is
+`photo-archive-kafka-kafka-bootstrap:9092`, and the app's
+`APP__KAFKA__BROKER_URL` uses the same short name. The cluster uses the
+plaintext internal listener (no TLS/SASL).
 
 The chart derives the bootstrap address from the cluster name and namespace, so
 no overlay sets `bootstrapServers`; with the Broker enabled the KafkaSource
@@ -168,12 +169,8 @@ sinks to the Broker instead of the app.
 Prerequisites on a real cluster:
 
 
-- The [Redpanda operator](https://docs.redpanda.com/current/deploy/deployment-option/self-hosted/kubernetes/kubernetes-deploy/)
-  (Redpanda CRDs) is installed.
-- If Kyverno blocks privileged containers, apply the generated
-  `deploy/kyverno/policyexception.yaml` in Kyverno's exception namespace
-  (`kyverno-system` in the reference cluster), not in the app namespace.
-
+- The [Strimzi operator](https://strimzi.io/docs/operators/latest/deploying)
+  1.x (Kafka CRDs) is installed cluster-wide.
 - The Knative Kafka Broker/controller is installed.
 
 
@@ -198,11 +195,11 @@ Prerequisites:
 The chart marks bucket notifications Experimental. Authenticated or TLS Kafka
 notifications are not supported yet.
 
-Kind does not run Rook/RGW or the Redpanda operator, so `make local-up` does not
+Kind does not run Rook/RGW or the Strimzi operator, so `make local-up` does not
 exercise this path; `deploy/dev/app-overlay` removes the bucket claims.
 
 
-Kind has no Redpanda operator, so `deploy/dev/app-overlay` reverts managed mode
+Kind has no Strimzi operator, so `deploy/dev/app-overlay` reverts managed mode
 to the local Kafka StatefulSet (`kafka.kafka.svc.cluster.local:9092`) for
 `make local-up`.
 

@@ -16,9 +16,10 @@ spec:
         namespace: flux-system
       reconcileStrategy: Revision
   
-  # A cold cluster must install Redpanda/Strimzi, the Topic, Broker, Trigger,
-  # KafkaSource, and the Knative Service (plus CNPG when enabled). Helm's 5m
-  # default times out on that first install, so give install/upgrade 10m.
+  # A cold cluster must create the managed Strimzi Kafka cluster, the Topic,
+  # Broker, Trigger, KafkaSource, and the Knative Service (plus CNPG when
+  # enabled). Helm's 5m default times out on that first install, so give
+  # install/upgrade 10m.
   install:
     timeout: 10m
   upgrade:
@@ -174,11 +175,11 @@ spec:
             value: "photo-archive-postgres-rw-pooler"
           
           
-          # Chart-managed Kafka: Redpanda exposes a same-namespace Service
-          # named "<project>-kafka" on 9093; Strimzi exposes the bootstrap
-          # Service "<project>-kafka-kafka-bootstrap" on the plaintext 9092.
+          # Chart-managed Strimzi Kafka: the operator exposes the bootstrap
+          # Service "<project>-kafka-kafka-bootstrap" on the plaintext 9092
+          # listener. The KafkaSource and Broker derive the same address.
           - name: APP__KAFKA__BROKER_URL
-            value: "photo-archive-kafka:9093"
+            value: "photo-archive-kafka-kafka-bootstrap:9092"
           # The consume topic comes from config/production.toml; these split the
           # publish path off it. Without the split the worker publishes
           # analysis results back onto the topic it consumes (self-triggering
@@ -210,16 +211,19 @@ spec:
     
     kafka:
       
-      # Managed mode renders a Strimzi or Redpanda cluster plus a Knative Kafka
-      # Broker and Trigger. The chart derives the Kafka bootstrap address from
-      # the cluster name/namespace, so neither the sources nor the broker config
-      # may set `bootstrapServers`; with the Broker enabled the KafkaSource sinks
-      # to the Broker (a Trigger routes to services.app), so `sink` must not be
-      # set.
+      # Managed mode renders a Strimzi Kafka cluster (with a KafkaNodePool and
+      # source Topics) plus a Knative Kafka Broker and Trigger. The chart
+      # derives the Kafka bootstrap address from the cluster name/namespace,
+      # so neither the sources nor the broker config may set
+      # `bootstrapServers`; with the Broker enabled the KafkaSource sinks to the
+      # Broker (a Trigger routes to services.app), so `sink` must not be set.
       cluster:
         enabled: true
-        provider: "redpanda"
+        provider: "strimzi"
         name: "photo-archive-kafka"
+        # A single combined controller/broker node is enough for this
+        # deployment. Use 3 (an odd controller quorum) for production HA; the
+        # chart derives topic/broker replication factors from this value.
         replicas: 1
         storage:
           size: "10Gi"
@@ -241,73 +245,6 @@ spec:
           # 32 partitions matches the ingest KafkaSource consumer count; the
           # chart creates topics at this width.
           partitions: 32
-        
-        redpanda:
-          # Kyverno clusters commonly reject the operator's privileged tuning
-          # init container and pods without regular-container resources. Disable
-          # tuning and size every generated container explicitly. See
-          # deploy/kyverno/policyexception.yaml for the matching exception.
-          extraClusterSpec:
-            resources:
-              requests:
-                cpu: "500m"
-                memory: "2Gi"
-              limits:
-                cpu: "2"
-                memory: "2.5Gi"
-            config:
-              cluster:
-                auto_create_topics_enabled: true
-            console:
-              enabled: false
-            monitoring:
-              enabled: false
-            auth:
-              sasl:
-                enabled: false
-            statefulset:
-              initContainers:
-                tuning:
-                  tune_aio_events: false
-                  apply_host_tuners: false
-                configurator:
-                  resources:
-                    requests:
-                      cpu: "10m"
-                      memory: "64Mi"
-                    limits:
-                      memory: "128Mi"
-              podTemplate:
-                spec:
-                  containers:
-                    - name: sidecar
-                      resources:
-                        requests:
-                          cpu: "10m"
-                          memory: "256Mi"
-                        limits:
-                          memory: "512Mi"
-              sideCars:
-                resources:
-                  requests:
-                    cpu: "10m"
-                    memory: "256Mi"
-                  limits:
-                    memory: "512Mi"
-            post_install_job:
-              resources:
-                requests:
-                  cpu: "50m"
-                  memory: "64Mi"
-                limits:
-                  memory: "128Mi"
-            post_upgrade_job:
-              resources:
-                requests:
-                  cpu: "50m"
-                  memory: "64Mi"
-                limits:
-                  memory: "128Mi"
         
       broker:
         enabled: true

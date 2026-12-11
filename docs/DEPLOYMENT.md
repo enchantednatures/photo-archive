@@ -415,7 +415,7 @@ The local Kind suite (`make local-up`, `make dev-test`) proves the manifests ren
 - Flux stays the only deployer. The job reconciles the `photo-archive-<env>` Kustomization, waits for the `HelmRelease` and Knative Service, then asserts the running image digest equals the digest of the `sha-<commit>` tag CI just pushed.
 - Endpoint checks run against the live URL: `/health/live`, `/health/ready`, `/metrics`, `/api/v1/hello`, plus a Postgres upsert/read-back and an S3 write/read/delete when those features are enabled.
 
-- Bucket notifications: the S3 check writes an object, then the job polls `/metrics` for `bucket_notifications_received_total`. The cluster must have Rook Ceph (`CephObjectStore` + bucket StorageClass) and the `redpanda` operator installed.
+- Bucket notifications: the S3 check writes an object, then the job polls `/metrics` for `bucket_notifications_received_total`. The cluster must have Rook Ceph (`CephObjectStore` + bucket StorageClass) and the `strimzi` operator installed.
 
 - Without `SMOKE_KUBECONFIG_B64` the job is a no-op (green), so enabling the prompt before wiring a cluster breaks nothing.
 
