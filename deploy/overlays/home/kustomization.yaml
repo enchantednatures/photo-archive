@@ -1,0 +1,208 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Deployment target for the Talos "HomeCluster" Kubernetes cluster.
+#
+# This overlay reuses the cluster's existing shared infrastructure instead of
+# provisioning Kind-only stand-ins:
+#   - PostgreSQL: existing CloudNativePG operator + Barman plugin
+#   - Redis:      shared DragonflyDB at dragonfly.dragonflydb.svc.cluster.local
+#   - S3:         Rook CephObjectStore "ceph-objectstore" in rook-ceph
+#   - Kafka:      chart-managed Strimzi cluster (Strimzi operator installed)
+#   - Tracing:    Tempo OTLP gRPC at tempo-distributor.monitoring:4317
+#
+# The `photos` namespace is owned by the HomeCluster repo, so this overlay
+# deliberately does not render a Namespace resource for it.
+
+namespace: photos
+
+resources:
+  - ../../base
+
+components:
+  - ../../components/postgres
+  - ../../components/postgres-pooler
+  - ../../components/grafana-dashboards
+
+patches:
+  - target:
+      kind: HelmRelease
+      name: photo-archive
+    patch: |-
+      # Image built and pushed to the cluster's Harbor registry. Keep a
+      # non-`latest` tag: the cluster's Kyverno policy rejects `latest`.
+      - op: replace
+        path: /spec/values/services/app/image
+        value:
+          repository: "harbor.enchantednatures.com/photo-archive/photo-archive"
+          tag: "sha-b89bda6"
+
+      - op: replace
+        path: /spec/values/services/app/scaling/minScale
+        value: 0
+      - op: replace
+        path: /spec/values/services/app/scaling/maxScale
+        value: 4
+      - op: replace
+        path: /spec/values/services/app/resources
+        value:
+          requests:
+            cpu: "500m"
+            memory: "1Gi"
+          limits:
+            cpu: "2"
+            memory: "2Gi"
+
+      # Kyverno requires resource requests/limits on every container. The
+      # managed Kafka broker itself gets them from kafka.cluster.resources;
+      # size the Entity Operator's topic/user operator containers too.
+
+      # Replaces the base env list. Every base entry needed by the app is kept
+      # here; the shared endpoints replace the generated cluster-local names.
+      - op: replace
+        path: /spec/values/services/app/env
+        value:
+          - name: APP_ENV
+            value: "production"
+          - name: APP__SERVER__PORT
+            value: "8080"
+          - name: APP__REDIS__URL
+            value: "redis://dragonfly.dragonflydb.svc.cluster.local:6379"
+
+          # Object storage comes from the chart-created ObjectBucketClaim. The
+          # provisioner publishes the bucket identity in this ConfigMap/Secret.
+          - name: AWS_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-app-data"
+                key: AWS_ACCESS_KEY_ID
+          - name: AWS_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-app-data"
+                key: AWS_SECRET_ACCESS_KEY
+          - name: BUCKET_HOST
+            valueFrom:
+              configMapKeyRef:
+                name: "photo-archive-app-data"
+                key: BUCKET_HOST
+          - name: BUCKET_PORT
+            valueFrom:
+              configMapKeyRef:
+                name: "photo-archive-app-data"
+                key: BUCKET_PORT
+          - name: APP__S3__ENDPOINT
+            value: "http://$(BUCKET_HOST):$(BUCKET_PORT)"
+          - name: APP__S3__BUCKET
+            valueFrom:
+              configMapKeyRef:
+                name: "photo-archive-app-data"
+                key: BUCKET_NAME
+          - name: APP__S3__REGION
+            value: "us-east-1"
+
+          - name: APP__TELEMETRY__OTLP_ENDPOINT
+            value: "http://tempo-distributor.monitoring.svc.cluster.local:4317"
+          - name: APP__TELEMETRY__SERVICE_NAME
+            value: "photo-archive"
+
+          - name: APP__POSTGRES__URL
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-postgres-app"
+                key: uri
+          - name: APP__POSTGRES__HOST
+            value: "photo-archive-postgres-rw-pooler"
+
+          - name: APP__KAFKA__BROKER_URL
+            value: "photo-archive-kafka-kafka-bootstrap:9092"
+          - name: APP__KAFKA__PUBLISH_TOPIC
+            value: "image-analyzed"
+          - name: APP__KAFKA__DLQ_TOPIC
+            value: "image-ingest-dlq"
+
+      # Rook bucket claims on the cluster's object store. Backups use the
+      # Retain class so pruning the claim cannot delete WAL/base backups.
+      - op: add
+        path: /spec/values/objectBuckets
+        value:
+          postgres-backups:
+            storageClassName: "ceph-bucket-retain"
+            endpointURL: "http://rook-ceph-rgw-ceph-objectstore.rook-ceph.svc.cluster.local:80"
+            bucketName: "photo-archive-postgres-backups"
+          app-data:
+            storageClassName: "ceph-bucket"
+            bucketName: "photo-archive-app-data"
+            objectStore:
+              name: "ceph-objectstore"
+              namespace: "rook-ceph"
+            notifications:
+              put:
+                enabled: true
+
+      # Knative sets the KafkaSource CloudEvent source from the actual
+      # namespace, so the S3 Trigger filter must match `photos`.
+      - op: replace
+        path: /spec/values/kafka/triggers/s3-events/filter/source
+        value: "/apis/v1/namespaces/photos/kafkasources/photo-archive-s3-events-kafka-source#photo-archive-app-data-put"
+
+      - op: replace
+        path: /spec/values/kafka/sources/image-ingest/consumers
+        value: 4
+      - op: replace
+        path: /spec/values/kafka/sources/image-ingest/initialOffset
+        value: earliest
+
+  - target:
+      kind: HelmRelease
+      name: photo-archive
+    patch: |-
+      - op: add
+        path: /spec/values/kafka/cluster/strimzi
+        value:
+          extraSpec:
+            entityOperator:
+              topicOperator:
+                resources:
+                  requests:
+                    cpu: 50m
+                    memory: 64Mi
+                  limits:
+                    memory: 128Mi
+              userOperator:
+                resources:
+                  requests:
+                    cpu: 50m
+                    memory: 64Mi
+                  limits:
+                    memory: 128Mi
+
+  - target:
+      kind: Cluster
+      name: photo-archive-postgres
+    patch: |-
+      - op: replace
+        path: /spec/instances
+        value: 1
+
+  - target:
+      kind: Pooler
+      name: photo-archive-postgres-rw-pooler
+    patch: |-
+      - op: replace
+        path: /spec/instances
+        value: 1
+
+  - target:
+      kind: ObjectStore
+      name: photo-archive-postgres-backup-store
+    patch: |-
+      - op: replace
+        path: /spec/retentionPolicy
+        value: "7d"
+      - op: replace
+        path: /spec/configuration/endpointURL
+        value: "http://rook-ceph-rgw-ceph-objectstore.rook-ceph.svc.cluster.local:80"
+      - op: replace
+        path: /spec/configuration/destinationPath
+        value: "s3://photo-archive-postgres-backups/"

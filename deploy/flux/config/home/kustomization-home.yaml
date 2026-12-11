@@ -1,0 +1,28 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: photo-archive-home
+  namespace: flux-system
+spec:
+  interval: 10m
+  path: ./deploy/overlays/home
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: photo-archive
+  targetNamespace: photos
+  wait: true
+  timeout: 15m
+  dependsOn:
+    # Cluster-wide prerequisites already installed on HomeCluster.
+    - name: cloudnative-pg
+    - name: barman-cloud-plugin
+    - name: strimzi-kafka-operator
+    - name: knative-eventing-kafka
+    - name: rook-ceph-cluster
+    - name: dragonflydb-cluster
+  healthChecks:
+    - apiVersion: postgresql.cnpg.io/v1
+      kind: Cluster
+      name: photo-archive-postgres
+      namespace: photos
