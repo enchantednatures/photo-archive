@@ -6,7 +6,8 @@ kind: Kustomization
 # This overlay reuses the cluster's existing shared infrastructure instead of
 # provisioning Kind-only stand-ins:
 #   - PostgreSQL: existing CloudNativePG operator + Barman plugin
-#   - Redis:      shared DragonflyDB at dragonfly.dragonflydb.svc.cluster.local
+#   - Redis:      chart-managed DragonflyDB in the photos namespace (the
+#                 shared dragonflydb instance is NetworkPolicy-isolated)
 #   - S3:         Rook CephObjectStore "ceph-objectstore" in rook-ceph
 #   - Kafka:      chart-managed Strimzi cluster (Strimzi operator installed)
 #   - Tracing:    Tempo OTLP gRPC at tempo-distributor.monitoring:4317
@@ -67,7 +68,7 @@ patches:
           - name: APP__SERVER__PORT
             value: "8080"
           - name: APP__REDIS__URL
-            value: "redis://dragonfly.dragonflydb.svc.cluster.local:6379"
+            value: "redis://photo-archive-dragonfly:6379"
 
           # Object storage comes from the chart-created ObjectBucketClaim. The
           # provisioner publishes the bucket identity in this ConfigMap/Secret.
@@ -176,6 +177,28 @@ patches:
                     memory: 64Mi
                   limits:
                     memory: 128Mi
+
+  - target:
+      kind: HelmRelease
+      name: photo-archive
+    patch: |-
+      # The photos namespace cannot reach the shared dragonflydb instance
+      # (its NetworkPolicy only admits pods in that namespace), so render a
+      # dedicated single-node Dragonfly here.
+      - op: replace
+        path: /spec/values/dragonfly
+        value:
+          enabled: true
+          replicas: 1
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              memory: "512Mi"
+          pdb:
+            minAvailable: 0
+            maxUnavailable: 1
 
   - target:
       kind: Cluster
