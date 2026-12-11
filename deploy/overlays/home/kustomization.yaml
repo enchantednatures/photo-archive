@@ -177,6 +177,18 @@ patches:
                     memory: 128Mi
                   limits:
                     memory: 512Mi
+          nodePoolExtraSpec:
+            template:
+              pod:
+                affinity:
+                  nodeAffinity:
+                    requiredDuringSchedulingIgnoredDuringExecution:
+                      nodeSelectorTerms:
+                        - matchExpressions:
+                            - key: kubernetes.io/hostname
+                              operator: NotIn
+                              values:
+                                - melusine
 
   - target:
       kind: HelmRelease
