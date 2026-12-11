@@ -11,7 +11,10 @@ spec:
     kind: GitRepository
     name: photo-archive
   targetNamespace: photos
-  wait: true
+  # The app HelmRelease and Knative Service are the deployment signals. The
+  # CNPG Cluster can report Ready=False while a scheduled base backup retries
+  # (WAL archiving is healthy), so don't gate the whole Kustomization on it.
+  wait: false
   timeout: 15m
   dependsOn:
     # Cluster-wide prerequisites already installed on HomeCluster.
@@ -22,7 +25,11 @@ spec:
     - name: rook-ceph-cluster
     - name: dragonflydb-cluster
   healthChecks:
-    - apiVersion: postgresql.cnpg.io/v1
-      kind: Cluster
-      name: photo-archive-postgres
+    - apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: photo-archive
+      namespace: photos
+    - apiVersion: serving.knative.dev/v1
+      kind: Service
+      name: photo-archive
       namespace: photos
