@@ -86,7 +86,7 @@ metadata:
   # No namespace key: the consuming overlay/Flux wiring owns placement.
 spec:
   # Cron expression (robfig/cron format, optional seconds field), UTC.
-  schedule: "0 2 * * *"
+  schedule: "0 0 2 * * *"
 
   # `plugin` is required for the Barman Cloud Plugin; the legacy in-tree
   # `barmanObjectStore` method is deprecated since CNPG 1.26.
