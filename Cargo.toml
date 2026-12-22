@@ -157,6 +157,9 @@ bytes = "1.12.2"
 blake3 = { version = "1.8.9", features = ["rayon"] }
 rawler = "0.8.0"
 
+# Discord HTTP API (REST only: no gateway, cache, or framework features)
+serenity = { version = "0.12.5", default-features = false, features = ["http", "model", "rustls_backend"] }
+
 [dev-dependencies]
 axum-test = "17"
 tokio-test = "0.4"

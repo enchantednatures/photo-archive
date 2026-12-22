@@ -6,6 +6,7 @@
 //! `(discord_message_id, emoji, actor_id)`, storing the latest state.
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -31,7 +32,8 @@ impl DeliveryStatus {
 }
 
 /// Reaction state (`discord_reactions.state`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReactionState {
     Added,
     Removed,
