@@ -1,3 +1,4 @@
+pub mod discord;
 pub mod handlers;
 pub mod photo;
 pub mod routes;
