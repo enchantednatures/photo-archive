@@ -27,6 +27,22 @@ async fn main() -> anyhow::Result<()> {
     let runtime = bootstrap::initialize(&config, env!("CARGO_PKG_NAME"), Some(&MIGRATOR)).await?;
 
     // =========================================================================
+    // 4b. Install the app-level Discord runtime (disabled by default)
+    // =========================================================================
+    if let Some(discord_runtime) =
+        photo_archive::discord::DiscordRuntime::from_config(&config.discord)?
+    {
+        tracing::info!(
+            guild_id = %discord_runtime.config.guild_id,
+            outbound_topic = %discord_runtime.config.outbound_topic,
+            "Discord integration enabled"
+        );
+        runtime.state.install_extension(discord_runtime);
+    } else {
+        tracing::info!("Discord integration disabled");
+    }
+
+    // =========================================================================
     // 5. Create Router
     // =========================================================================
     let app = routes::create_router(runtime.state.clone());

@@ -132,14 +132,15 @@ spec:
             --topic image-ingest \
             --partitions 3 \
             --replication-factor 1
-          # Analysis results and dead letters have their own topics: publishing
-          # back onto image-ingest would make the worker re-consume its output.
-          for topic in image-analyzed image-ingest-dlq; do
+          # Analysis results, dead letters, and Discord outbound work have
+          # their own topics: publishing back onto image-ingest would make
+          # the worker re-consume its output.
+          for topic in image-analyzed image-ingest-dlq discord-outbound; do
             kafka-topics --bootstrap-server kafka.kafka.svc.cluster.local:9092 \
               --create --if-not-exists \
               --topic "$topic" \
               --partitions 3 \
               --replication-factor 1
           done
-          echo "Topics image-ingest, image-analyzed, image-ingest-dlq created successfully"
+          echo "Topics image-ingest, image-analyzed, image-ingest-dlq, discord-outbound created successfully"
 

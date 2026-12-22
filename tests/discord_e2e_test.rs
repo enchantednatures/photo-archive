@@ -8,6 +8,8 @@
 //!   cargo test --test discord_e2e_test -- --ignored --test-threads=1
 //! ```
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 
 use axum::{
@@ -16,8 +18,11 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{patch, post, put},
 };
+use photo_archive::config::DiscordConfig;
 use photo_archive::discord::repository::{self, ReactionState};
-use photo_archive::discord::{DiscordSender, OutboundEmbed, OutboundMessage, ReactionRequest};
+use photo_archive::discord::{
+    DiscordOutbound, DiscordRuntime, DiscordSender, OutboundEmbed, OutboundMessage, ReactionRequest,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -281,4 +286,125 @@ async fn reaction_round_trip_updates_state() {
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].0, "PUT");
     assert_eq!(calls[1].0, "DELETE");
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL via DATABASE_URL and Redis"]
+async fn root_event_dispatch_delivers_edits_and_reacts() {
+    let pool = connect().await;
+    let mock = MockDiscord::default();
+    let base_url = spawn_mock_discord(mock.clone()).await;
+
+    let config = DiscordConfig {
+        enabled: true,
+        bot_token: "test-token".to_string(),
+        application_id: "app".to_string(),
+        public_key: "key".to_string(),
+        guild_id: "guild".to_string(),
+        notification_channel_id: "123456789012345678".to_string(),
+        allowed_user_ids: vec!["42".to_string()],
+        ..DiscordConfig::default()
+    };
+    assert!(config.validate().is_ok(), "test config must be valid");
+
+    let runtime = DiscordRuntime::new(
+        config,
+        DiscordSender::with_base_url("test-token", &base_url),
+    );
+    let mut state = common::create_test_state().await;
+    state.postgres = Some(Arc::new(pool.clone()));
+    state.install_extension(runtime);
+    let server = common::create_test_server(state);
+
+    let channel_id = "123456789012345678";
+    let dedupe_key = format!("e2e-http:{}", Uuid::new_v4());
+    let work = DiscordOutbound::message(
+        OutboundMessage::new(&dedupe_key, "run_completed", channel_id)
+            .content("Run complete over KafkaSource"),
+    );
+    let cloud_event = |id: &str, work: &DiscordOutbound| {
+        json!({
+            "specversion": "1.0",
+            "id": id,
+            "type": "com.enchantednatures.photo.discord.outbound",
+            "source": "/events/discord/outbound",
+            "data": serde_json::to_value(work).expect("serialize work")
+        })
+    };
+
+    let response = server
+        .post("/")
+        .content_type("application/json")
+        .json(&cloud_event("evt-1", &work))
+        .await;
+    assert_eq!(response.status_code(), 200);
+    let ack: Value = response.json();
+    assert_eq!(ack["received"], true);
+    assert_eq!(ack["action"], "message");
+    assert_eq!(ack["outcome"], "sent");
+    assert_eq!(ack["message_id"], "999000111222333");
+    assert_eq!(mock.sends.lock().unwrap().len(), 1);
+
+    // Redelivery of the same CloudEvent edits rather than duplicates.
+    let mut updated = work.clone();
+    if let DiscordOutbound::Message { message } = &mut updated {
+        message.content = Some("Run complete (redelivered)".to_string());
+    }
+    let response = server
+        .post("/")
+        .content_type("application/json")
+        .json(&cloud_event("evt-1", &updated))
+        .await;
+    assert_eq!(response.status_code(), 200);
+    let ack: Value = response.json();
+    assert_eq!(ack["outcome"], "edited");
+    assert_eq!(ack["message_id"], "999000111222333");
+    assert_eq!(mock.sends.lock().unwrap().len(), 1);
+    assert_eq!(mock.edits.lock().unwrap().len(), 1);
+
+    // Reaction work arrives through the same shape-based dispatch.
+    let reaction = DiscordOutbound::reaction(ReactionRequest {
+        channel_id: channel_id.to_string(),
+        message_id: "999000111222333".to_string(),
+        emoji: "✅".to_string(),
+        actor_id: "bot".to_string(),
+        state: ReactionState::Added,
+    });
+    let response = server
+        .post("/")
+        .content_type("application/json")
+        .json(&cloud_event("evt-2", &reaction))
+        .await;
+    assert_eq!(response.status_code(), 200);
+    let ack: Value = response.json();
+    assert_eq!(ack["action"], "reaction");
+    assert_eq!(ack["outcome"], "reaction_applied");
+    assert_eq!(mock.reactions.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires Redis"]
+async fn root_event_dispatch_acknowledges_when_discord_disabled() {
+    let state = common::create_test_state().await;
+    let server = common::create_test_server(state);
+    let work = DiscordOutbound::message(
+        OutboundMessage::new("disabled-key", "run_completed", "123456789012345678")
+            .content("ignored when disabled"),
+    );
+
+    let response = server
+        .post("/")
+        .content_type("application/json")
+        .json(&json!({
+            "specversion": "1.0",
+            "id": "evt-disabled",
+            "type": "com.enchantednatures.photo.discord.outbound",
+            "source": "/events/discord/outbound",
+            "data": serde_json::to_value(&work).expect("serialize work")
+        }))
+        .await;
+    assert_eq!(response.status_code(), 200);
+    let ack: Value = response.json();
+    assert_eq!(ack["outcome"], "disabled");
+    assert!(ack.get("message_id").is_none());
 }

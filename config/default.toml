@@ -39,6 +39,7 @@ timeout_ms = 10000
 [discord]
 enabled = false
 outbound_topic = "discord-outbound"
+event_name = "com.enchantednatures.photo.discord.outbound"
 digest_window_secs = 60
 digest_max_items = 20
 

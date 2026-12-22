@@ -319,6 +319,10 @@ spec:
       triggers:
         image-ingest:
           subscriber: "app"
+          filter:
+            # Route only image-ingest KafkaSource events; other sources have
+            # their own filtered triggers.
+            source: "/apis/v1/namespaces/photo/kafkasources/photo-archive-image-ingest-kafka-source#image-ingest"
           delivery:
             # Poison images must not occupy a pod for retry x 300s. Two
             # attempts, then the dead-letter path.
@@ -335,6 +339,18 @@ spec:
             # KafkaSource sets the CloudEvent source to
             # /apis/v1/namespaces/<ns>/kafkasources/<name>#<topic>.
             source: "/apis/v1/namespaces/photo/kafkasources/photo-archive-s3-events-kafka-source#photo-archive-app-data-put"
+          delivery:
+            retry: 5
+            backoffPolicy: exponential
+            backoffDelay: "PT1S"
+
+        # Outbound Discord delivery work (notifications, callbacks, reactions).
+        # Only events produced by the discord-outbound KafkaSource are routed;
+        # the handler is idempotent by dedupe key.
+        discord-outbound:
+          subscriber: "app"
+          filter:
+            source: "/apis/v1/namespaces/photo/kafkasources/photo-archive-discord-outbound-kafka-source#discord-outbound"
           delivery:
             retry: 5
             backoffPolicy: exponential
@@ -396,6 +412,34 @@ spec:
             scaling:
               minScale: 0
               maxScale: 2
+            resources:
+              requests:
+                cpu: "50m"
+                memory: "32Mi"
+              limits:
+                cpu: "200m"
+                memory: "128Mi"
+
+        # Discord outbound delivery queue. Delivery is idempotent (dedupe key),
+        # so earliest replay after a scale-up is safe and desirable.
+        discord-outbound:
+          topic: "discord-outbound"
+          consumerGroup: "photo-archive-discord-outbound"
+          consumers: 1
+          initialOffset: earliest
+          delivery:
+            retry: 5
+            backoffPolicy: exponential
+            backoffDelay: "PT1S"
+          dlq:
+            enabled: true
+            env: []
+            image:
+              repository: "gcr.io/knative-releases/knative.dev/eventing/cmd/event_display"
+              tag: "v1.23.0"
+            scaling:
+              minScale: 0
+              maxScale: 1
             resources:
               requests:
                 cpu: "50m"

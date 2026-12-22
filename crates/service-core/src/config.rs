@@ -145,6 +145,9 @@ pub struct DiscordConfig {
     /// Kafka topic carrying outbound Discord delivery work.
     #[serde(default = "default_discord_outbound_topic")]
     pub outbound_topic: String,
+    /// CloudEvent type for outbound Discord work items.
+    #[serde(default = "default_discord_event_name")]
+    pub event_name: String,
     /// Discord role IDs allowed to run commands and approve actions.
     /// Accepts either a TOML/JSON list or a comma-separated string from the
     /// environment (`APP__DISCORD__ALLOWED_ROLE_IDS=123,456`).
@@ -164,6 +167,10 @@ pub struct DiscordConfig {
 
 fn default_discord_outbound_topic() -> String {
     "discord-outbound".into()
+}
+
+fn default_discord_event_name() -> String {
+    "com.enchantednatures.photo.discord.outbound".into()
 }
 
 fn default_discord_digest_window_secs() -> u32 {
@@ -225,6 +232,7 @@ impl Default for DiscordConfig {
             notification_channel_id: String::new(),
             webhook_url: None,
             outbound_topic: default_discord_outbound_topic(),
+            event_name: default_discord_event_name(),
             allowed_role_ids: Vec::new(),
             allowed_user_ids: Vec::new(),
             digest_window_secs: default_discord_digest_window_secs(),
@@ -246,6 +254,20 @@ impl DiscordConfig {
         if self.outbound_topic.contains('.') {
             return Err(figment::Error::from(
                 "discord.outbound_topic must not contain dots (Kubernetes object names derive from it)",
+            ));
+        }
+        if self.event_name.is_empty() {
+            return Err(figment::Error::from(
+                "discord.event_name must be set (via config file or APP__DISCORD__EVENT_NAME)",
+            ));
+        }
+        if !self
+            .event_name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '.')
+        {
+            return Err(figment::Error::from(
+                "discord.event_name must contain only alphanumeric characters and dots",
             ));
         }
         if self.digest_max_items == 0 {
@@ -447,6 +469,21 @@ impl Config {
         }
 
         self.discord.validate()?;
+
+        // Discord's outbound work queue must never alias a topic this service
+        // consumes or publishes pipeline events to.
+        #[cfg(feature = "kafka")]
+        if let Some(kafka) = &self.kafka {
+            let discord_topic = self.discord.outbound_topic.as_str();
+            if discord_topic == kafka.topic
+                || discord_topic == kafka.effective_publish_topic()
+                || discord_topic == kafka.effective_dlq_topic()
+            {
+                return Err(figment::Error::from(
+                    "discord.outbound_topic must differ from kafka.topic, kafka.publish_topic, and kafka.dlq_topic",
+                ));
+            }
+        }
 
         #[cfg(feature = "s3")]
         {
@@ -807,6 +844,58 @@ ssl_mode = "require"
         assert!(config.is_authorized("1", &[]));
         assert!(config.is_authorized("9", &["2".into()]));
         assert!(!config.is_authorized("9", &["3".into()]));
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)]
+    fn test_discord_event_name_defaults_and_validates() {
+        let config = Config::default();
+        assert_eq!(
+            config.discord.event_name,
+            "com.enchantednatures.photo.discord.outbound"
+        );
+        assert!(config.discord.validate().is_ok());
+
+        let bad = DiscordConfig {
+            event_name: "has space".into(),
+            ..DiscordConfig::default()
+        };
+        assert!(bad.validate().is_err());
+
+        let bad = DiscordConfig {
+            event_name: String::new(),
+            ..DiscordConfig::default()
+        };
+        assert!(bad.validate().is_err());
+    }
+
+    #[cfg(feature = "kafka")]
+    #[test]
+    fn test_discord_outbound_topic_must_not_alias_kafka_topics() {
+        let mut config = Config {
+            kafka: Some(KafkaConfig {
+                broker_url: "kafka:9092".into(),
+                topic: "image-ingest".into(),
+                publish_topic: Some("image-analyzed".into()),
+                dlq_topic: Some("image-ingest-dlq".into()),
+                event_name: "com.example.event".into(),
+                compression: "snappy".into(),
+                linger_ms: 5,
+                retries: 3,
+                timeout_ms: 5000,
+            }),
+            ..Config::default()
+        };
+        config.discord.outbound_topic = "discord-outbound".into();
+        assert!(config.validate().is_ok());
+
+        for alias in ["image-ingest", "image-analyzed", "image-ingest-dlq"] {
+            config.discord.outbound_topic = alias.into();
+            assert!(
+                config.validate().is_err(),
+                "discord.outbound_topic={alias} must be rejected"
+            );
+        }
     }
 
     #[test]

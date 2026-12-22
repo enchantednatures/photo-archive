@@ -2,11 +2,52 @@ use metrics_exporter_prometheus::PrometheusHandle;
 #[cfg(feature = "s3")]
 use opendal::Operator;
 use redis::aio::MultiplexedConnection;
-#[cfg(any(feature = "kafka", feature = "postgres"))]
-use std::sync::Arc;
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 
 #[cfg(feature = "kafka")]
 use crate::kafka::KafkaPublisher;
+
+/// Type-erased application extensions stored on [`AppState`].
+///
+/// Shared crates cannot depend on service-specific types (for example the
+/// Discord runtime in the application crate). The service installs such a
+/// singleton once at startup and handlers retrieve it by type.
+#[derive(Clone, Default)]
+pub struct AppExtensions {
+    inner: Arc<RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>>,
+}
+
+impl AppExtensions {
+    /// Store (or replace) a value by its concrete type.
+    pub fn insert<T: Any + Send + Sync>(&self, value: T) {
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert(TypeId::of::<T>(), Arc::new(value));
+    }
+
+    /// Retrieve the installed value for `T`, if any.
+    pub fn get<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let guard = self
+            .inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get(&TypeId::of::<T>())
+            .and_then(|value| Arc::clone(value).downcast::<T>().ok())
+    }
+
+    /// Whether a value of type `T` is installed.
+    pub fn contains<T: Any + Send + Sync>(&self) -> bool {
+        self.inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(&TypeId::of::<T>())
+    }
+}
 
 /// Application state shared across all handlers
 /// Uses dependency injection pattern - accepts pre-configured dependencies
@@ -31,6 +72,8 @@ pub struct AppState {
     pub postgres: Option<Arc<sqlx::PgPool>>,
     /// Prometheus metrics handle for /metrics endpoint
     pub metrics_handle: PrometheusHandle,
+    /// Service-specific type-erased runtime extensions.
+    pub extensions: AppExtensions,
 }
 
 /// Feature-stable builder for [`AppState`].
@@ -101,6 +144,7 @@ impl AppStateBuilder {
             #[cfg(feature = "postgres")]
             postgres: self.postgres.map(Arc::new),
             metrics_handle: self.metrics_handle,
+            extensions: AppExtensions::default(),
         })
     }
 }
@@ -164,6 +208,40 @@ impl AppState {
             #[cfg(feature = "postgres")]
             postgres: pool.map(Arc::new),
             metrics_handle,
+            extensions: AppExtensions::default(),
         }
+    }
+
+    /// Install a service-specific runtime singleton (accessible on all clones).
+    pub fn install_extension<T: Any + Send + Sync>(&self, value: T) {
+        self.extensions.insert(value);
+    }
+
+    /// Fetch a previously installed runtime singleton by type.
+    pub fn extension<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.extensions.get::<T>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, PartialEq)]
+    struct Marker(&'static str);
+
+    #[test]
+    fn extensions_are_typed_and_shared_across_clones() {
+        let extensions = AppExtensions::default();
+        assert!(!extensions.contains::<Marker>());
+        assert!(extensions.get::<Marker>().is_none());
+
+        extensions.insert(Marker("value"));
+        let clone = extensions.clone();
+        assert!(clone.contains::<Marker>());
+        assert_eq!(clone.get::<Marker>().as_deref(), Some(&Marker("value")));
+
+        extensions.insert(Marker("replaced"));
+        assert_eq!(clone.get::<Marker>().as_deref(), Some(&Marker("replaced")));
     }
 }

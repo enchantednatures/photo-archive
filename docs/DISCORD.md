@@ -26,6 +26,49 @@ Kafka (discord-outbound)                          Discord
   delivery state; `discord_reactions` records reaction state per message,
   emoji, and actor.
 
+## Outbound event flow
+
+`publish_outbound` (in `src/discord/queue.rs`) wraps a `DiscordOutbound` work
+item in a CloudEvent (`type = discord.event_name`, `source = /events/discord/outbound`)
+and publishes it to `discord.outbound_topic`. The chart wires:
+
+- topic `discord-outbound`;
+- KafkaSource `photo-archive-discord-outbound-kafka-source` (consumer group
+  `photo-archive-discord-outbound`, `initialOffset: earliest`, retry 5 with
+  exponential backoff and a DLQ service);
+- Trigger `photo-archive-discord-outbound-trigger` filtered on that
+  KafkaSource's CloudEvent `source`.
+
+The KafkaSource sinks to the service root `/`. The root CloudEvent handler
+dispatches by payload shape: a `DiscordOutbound` payload (`action: "message"`
+or `action: "reaction"`) is routed to the Discord consumer handler, which calls
+the Serenity sender and records the result. Response outcomes are `sent`,
+`edited`, `skipped`, `reaction_applied`, or `disabled` (acknowledged without
+delivery when Discord is not configured). Delivery errors return 500 so the
+Knative delivery spec retries; retries resolve the same `discord_messages` row
+and edit instead of duplicating.
+
+```json
+{
+  "specversion": "1.0",
+  "type": "com.enchantednatures.photo.discord.outbound",
+  "source": "/events/discord/outbound",
+  "data": {
+    "action": "message",
+    "message": {
+      "dedupe_key": "run-completed:42",
+      "kind": "run_completed",
+      "channel_id": "123456789012345678",
+      "content": "Run complete",
+      "embeds": []
+    }
+  }
+}
+```
+
+`discord.outbound_topic` must differ from `kafka.topic`, `kafka.publish_topic`,
+and `kafka.dlq_topic` (validated at startup), and topic names contain no dots.
+
 ## Enabling
 
 Discord is disabled by default. Enable it by adding the keys documented in
