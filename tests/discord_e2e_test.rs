@@ -244,7 +244,7 @@ async fn reaction_round_trip_updates_state() {
     let mock = MockDiscord::default();
     let base_url = spawn_mock_discord(mock.clone()).await;
     let sender = DiscordSender::with_base_url("test-token", &base_url);
-    let message_id = format!("e2e-msg-{}", Uuid::new_v4());
+    let message_id = format!("999000{:012}", Uuid::new_v4().as_u128() % 1_000_000_000_000);
 
     let request = ReactionRequest {
         channel_id: "123456789012345678".to_string(),
