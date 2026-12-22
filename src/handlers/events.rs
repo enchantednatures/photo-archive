@@ -6,7 +6,8 @@ use axum_cloudevents::CloudEvent;
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
 
-use crate::handlers::{analyze, s3_events};
+use crate::discord::DiscordOutbound;
+use crate::handlers::{analyze, discord, s3_events};
 use crate::photo::IngestTask;
 use crate::state::AppState;
 
@@ -70,6 +71,11 @@ pub async fn handle_event(
         return handle_bucket_notification(&state, event, notification).await;
     }
 
+    // Work item published by outbound Discord notifications/callbacks.
+    if let Ok(work) = serde_json::from_value::<DiscordOutbound>(event.data.clone()) {
+        return handle_discord_outbound(&state, event, work).await;
+    }
+
     // Work item from the ingest topic.
     if let Ok(task) = serde_json::from_value::<IngestTask>(event.data.clone()) {
         return handle_analysis_task(&state, event, task).await;
@@ -83,6 +89,28 @@ pub async fn handle_event(
         })
         .into_response(),
         Err(_) => (StatusCode::BAD_REQUEST, "Unrecognised event payload").into_response(),
+    }
+}
+
+#[instrument(
+    name = "event.discord",
+    skip(state, event),
+    fields(event_id = %event.id(), action = %work.action())
+)]
+async fn handle_discord_outbound(
+    state: &AppState,
+    event: CloudEvent<serde_json::Value>,
+    work: DiscordOutbound,
+) -> Response {
+    let event_id = event.id().to_string();
+    match discord::handle_outbound(state, &event_id, work).await {
+        Ok(ack) => Json(ack).into_response(),
+        Err(err) => {
+            tracing::error!(event_id = %event_id, error = %err, "Discord outbound delivery failed");
+            // 5xx lets the Knative delivery spec retry with backoff; the
+            // sender recorded the failure in discord_messages for inspection.
+            (StatusCode::INTERNAL_SERVER_ERROR, "discord delivery failed").into_response()
+        }
     }
 }
 

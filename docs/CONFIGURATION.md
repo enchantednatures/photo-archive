@@ -159,6 +159,7 @@ export APP__DISCORD__ALLOWED_ROLE_IDS=333333333333333333
 
 # Outbound delivery queue topic (no dots in topic names)
 export APP__DISCORD__OUTBOUND_TOPIC=discord-outbound
+export APP__DISCORD__EVENT_NAME=com.enchantednatures.photo.discord.outbound
 
 # Digest controls (defaults: 60s / 20 items)
 export APP__DISCORD__DIGEST_WINDOW_SECS=60
@@ -175,6 +176,7 @@ export APP__DISCORD__DIGEST_MAX_ITEMS=20
 | `notification_channel_id` | `APP__DISCORD__NOTIFICATION_CHANNEL_ID` | yes |
 | `webhook_url` | `APP__DISCORD__WEBHOOK_URL` | no (must be `https://` if set) |
 | `outbound_topic` | `APP__DISCORD__OUTBOUND_TOPIC` | — (default `discord-outbound`) |
+| `event_name` | `APP__DISCORD__EVENT_NAME` | — (default `com.enchantednatures.photo.discord.outbound`) |
 | `allowed_user_ids` | `APP__DISCORD__ALLOWED_USER_IDS` | one allowlist required |
 | `allowed_role_ids` | `APP__DISCORD__ALLOWED_ROLE_IDS` | one allowlist required |
 | `digest_window_secs` | `APP__DISCORD__DIGEST_WINDOW_SECS` | — (default `60`) |

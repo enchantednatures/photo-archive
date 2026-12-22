@@ -205,6 +205,31 @@ Kind does not run Rook/RGW or the Strimzi operator, so `make local-up` does not
 exercise this path. `deploy/dev/app-overlay` removes the bucket claims.
 
 
+### Discord outbound queue
+
+Discord notifications, edits, and reactions are delivered through their own
+Kafka topic so HTTP handlers and callbacks never block on Discord:
+
+```
+publish_outbound -> discord-outbound -> KafkaSource discord-outbound
+  -> Broker -> filtered Trigger -> app root -> Serenity HTTP -> Discord
+```
+
+- The HelmRelease adds the `discord-outbound` KafkaSource
+  (`photo-archive-discord-outbound-kafka-source`, consumer group
+  `photo-archive-discord-outbound`, `initialOffset: earliest`, retry 5,
+  DLQ enabled with `env: []`) and Trigger
+  `photo-archive-discord-outbound-trigger` filtered on that KafkaSource's
+  CloudEvent `source`.
+- The app root `/` dispatches by payload shape (`DiscordOutbound`), delivers
+  with the Serenity client, and records message/reaction state in PostgreSQL.
+  Redeliveries are idempotent: the existing Discord message is edited.
+- `deploy/dev/app-overlay` (Kind) points the source directly at the local
+  Kafka StatefulSet and the app sink; the local Kafka init Job creates the
+  `discord-outbound` topic.
+- See `docs/DISCORD.md` for the payload contract and configuration.
+
+
 ### Chart support
 
 Managed Kafka requires the ksvc chart that ships the `kafka.cluster`,

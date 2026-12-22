@@ -185,11 +185,39 @@ jobs:
           rc alias set local http://localhost:9000 rustfsadmin rustfsadmin
           rc bucket create -p local/data
       
+      - name: Start PostgreSQL
+        run: |
+          # Discord persistence/e2e tests run migrations and exercise the
+          # outbound flow against a real database.
+          docker run -d --name postgres -p 5432:5432 \
+            -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_DB=photo_archive \
+            postgres:17-alpine
+          for i in $(seq 1 60); do
+            docker exec postgres pg_isready -U postgres -d photo_archive >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec postgres pg_isready -U postgres -d photo_archive
+      
       - name: Run tests
         run: cargo test --workspace
         env:
           APP__REDIS__URL: redis://localhost:6379
           
+          APP__S3__ENDPOINT: http://localhost:9000
+          APP__S3__BUCKET: data
+          APP__S3__REGION: us-east-1
+          AWS_ACCESS_KEY_ID: rustfsadmin
+          AWS_SECRET_ACCESS_KEY: rustfsadmin
+          
+
+      - name: Run Discord e2e tests
+        run: |
+          cargo test --test discord_repository_test -- --ignored --test-threads=1
+          cargo test --test discord_e2e_test -- --ignored --test-threads=1
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/photo_archive
+          APP__REDIS__URL: redis://localhost:6379
           APP__S3__ENDPOINT: http://localhost:9000
           APP__S3__BUCKET: data
           APP__S3__REGION: us-east-1

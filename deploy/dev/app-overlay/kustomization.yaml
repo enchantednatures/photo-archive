@@ -61,6 +61,16 @@ patches:
       - op: add
         path: /spec/values/kafka/sources/image-ingest/sink
         value: app
+
+      # The Discord outbound source also sinks directly to the app in Kind
+      # (there is no Broker to route through).
+      - op: add
+        path: /spec/values/kafka/sources/discord-outbound/bootstrapServers
+        value:
+          - "kafka.kafka.svc.cluster.local:9092"
+      - op: add
+        path: /spec/values/kafka/sources/discord-outbound/sink
+        value: app
       
       # Kind has no Rook/RGW and no managed Broker, so the notification source
       # cannot deliver. Clearing objectBuckets above also drops the topic.

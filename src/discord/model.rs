@@ -155,6 +155,32 @@ pub struct ReactionRequest {
     pub state: ReactionState,
 }
 
+/// Work item delivered over the `discord-outbound` Kafka topic.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum DiscordOutbound {
+    Message { message: OutboundMessage },
+    Reaction { reaction: ReactionRequest },
+}
+
+impl DiscordOutbound {
+    pub fn message(message: OutboundMessage) -> Self {
+        Self::Message { message }
+    }
+
+    pub fn reaction(reaction: ReactionRequest) -> Self {
+        Self::Reaction { reaction }
+    }
+
+    /// Stable action label used for metrics and logs.
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::Message { .. } => "message",
+            Self::Reaction { .. } => "reaction",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
