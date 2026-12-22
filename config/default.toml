@@ -33,6 +33,15 @@ linger_ms = 5
 retries = 3
 timeout_ms = 10000
 
+# Discord integration (disabled unless enabled + credentials are provided).
+# Secrets are injected via APP__DISCORD__* from the photo-archive-secrets
+# Secret in Kubernetes; see docs/CONFIGURATION.md and docs/DISCORD.md.
+[discord]
+enabled = false
+outbound_topic = "discord-outbound"
+digest_window_secs = 60
+digest_max_items = 20
+
 
 
 [postgres]

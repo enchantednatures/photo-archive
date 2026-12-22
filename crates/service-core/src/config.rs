@@ -114,11 +114,207 @@ fn default_postgres_max_connections() -> u32 {
     5
 }
 
+/// Discord integration configuration.
+///
+/// Disabled by default. In Kubernetes the secrets are injected through
+/// `APP__DISCORD__*` environment variables from the `photo-archive-secrets`
+/// Secret; the outbound delivery queue uses Kafka topic `outbound_topic`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DiscordConfig {
+    /// Master switch. When false, Discord paths stay inert and no secrets are required.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Bot token for Discord REST requests and interaction follow-ups.
+    #[serde(default)]
+    pub bot_token: String,
+    /// Discord application ID.
+    #[serde(default)]
+    pub application_id: String,
+    /// Discord application public key (ed25519) used to verify interactions.
+    #[serde(default)]
+    pub public_key: String,
+    /// Guild where slash commands are registered.
+    #[serde(default)]
+    pub guild_id: String,
+    /// Channel where run summaries and notifications are posted.
+    #[serde(default)]
+    pub notification_channel_id: String,
+    /// Optional channel webhook URL for notification-only deployments.
+    #[serde(default)]
+    pub webhook_url: Option<String>,
+    /// Kafka topic carrying outbound Discord delivery work.
+    #[serde(default = "default_discord_outbound_topic")]
+    pub outbound_topic: String,
+    /// Discord role IDs allowed to run commands and approve actions.
+    /// Accepts either a TOML/JSON list or a comma-separated string from the
+    /// environment (`APP__DISCORD__ALLOWED_ROLE_IDS=123,456`).
+    #[serde(default, deserialize_with = "deserialize_id_list")]
+    pub allowed_role_ids: Vec<String>,
+    /// Discord user IDs allowed to run commands and approve actions.
+    /// Accepts either a TOML/JSON list or a comma-separated string.
+    #[serde(default, deserialize_with = "deserialize_id_list")]
+    pub allowed_user_ids: Vec<String>,
+    /// Window in seconds over which notifications may be batched into a digest.
+    #[serde(default = "default_discord_digest_window_secs")]
+    pub digest_window_secs: u32,
+    /// Maximum number of items folded into one digest message.
+    #[serde(default = "default_discord_digest_max_items")]
+    pub digest_max_items: u32,
+}
+
+fn default_discord_outbound_topic() -> String {
+    "discord-outbound".into()
+}
+
+fn default_discord_digest_window_secs() -> u32 {
+    60
+}
+
+fn default_discord_digest_max_items() -> u32 {
+    20
+}
+
+/// Split a comma-separated environment value into trimmed, non-empty IDs.
+pub fn parse_id_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn deserialize_id_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::Null => Ok(Vec::new()),
+        serde_json::Value::String(raw) => Ok(parse_id_list(&raw)),
+        serde_json::Value::Number(number) => Ok(vec![number.to_string()]),
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(|item| match item {
+                serde_json::Value::String(text) => Ok(text.trim().to_string()),
+                serde_json::Value::Number(number) => Ok(number.to_string()),
+                other => Err(D::Error::custom(format!(
+                    "discord allowlist entries must be IDs, got {other}"
+                ))),
+            })
+            .filter(|item: &Result<String, D::Error>| match item {
+                Ok(text) => !text.is_empty(),
+                Err(_) => true,
+            })
+            .collect(),
+        other => Err(D::Error::custom(format!(
+            "discord allowlist must be a list or comma-separated string, got {other}"
+        ))),
+    }
+}
+
+impl Default for DiscordConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bot_token: String::new(),
+            application_id: String::new(),
+            public_key: String::new(),
+            guild_id: String::new(),
+            notification_channel_id: String::new(),
+            webhook_url: None,
+            outbound_topic: default_discord_outbound_topic(),
+            allowed_role_ids: Vec::new(),
+            allowed_user_ids: Vec::new(),
+            digest_window_secs: default_discord_digest_window_secs(),
+            digest_max_items: default_discord_digest_max_items(),
+        }
+    }
+}
+
+impl DiscordConfig {
+    /// Validate Discord configuration. Secret-bearing fields are only required
+    /// when the integration is enabled, so local/dev stays runnable without it.
+    #[allow(clippy::result_large_err)]
+    pub fn validate(&self) -> Result<(), figment::Error> {
+        if self.outbound_topic.is_empty() {
+            return Err(figment::Error::from(
+                "discord.outbound_topic must be set (via config file or APP__DISCORD__OUTBOUND_TOPIC)",
+            ));
+        }
+        if self.outbound_topic.contains('.') {
+            return Err(figment::Error::from(
+                "discord.outbound_topic must not contain dots (Kubernetes object names derive from it)",
+            ));
+        }
+        if self.digest_max_items == 0 {
+            return Err(figment::Error::from(
+                "discord.digest_max_items must be greater than zero",
+            ));
+        }
+        if self.digest_window_secs == 0 {
+            return Err(figment::Error::from(
+                "discord.digest_window_secs must be greater than zero",
+            ));
+        }
+        if !self.enabled {
+            return Ok(());
+        }
+
+        let required = [
+            ("bot_token", &self.bot_token),
+            ("application_id", &self.application_id),
+            ("public_key", &self.public_key),
+            ("guild_id", &self.guild_id),
+            ("notification_channel_id", &self.notification_channel_id),
+        ];
+        for (field, value) in required {
+            if value.trim().is_empty() {
+                return Err(figment::Error::from(format!(
+                    "discord.{field} must be set when discord.enabled is true (APP__DISCORD__{})",
+                    field.to_ascii_uppercase()
+                )));
+            }
+        }
+
+        if self.allowed_user_ids.is_empty() && self.allowed_role_ids.is_empty() {
+            return Err(figment::Error::from(
+                "discord.allowed_user_ids or discord.allowed_role_ids must contain at least one ID when discord.enabled is true",
+            ));
+        }
+
+        if let Some(webhook) = self.webhook_url.as_deref()
+            && !webhook.trim().is_empty()
+            && !webhook.starts_with("https://")
+        {
+            return Err(figment::Error::from(
+                "discord.webhook_url must be an https URL when set",
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Whether a Discord user is allowed to run commands or approve actions.
+    pub fn is_authorized(&self, user_id: &str, role_ids: &[String]) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        self.allowed_user_ids.iter().any(|id| id == user_id)
+            || role_ids
+                .iter()
+                .any(|role| self.allowed_role_ids.iter().any(|allowed| allowed == role))
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
     pub server: ServerConfig,
     pub redis: RedisConfig,
     pub telemetry: TelemetryConfig,
+    #[serde(default)]
+    pub discord: DiscordConfig,
     #[cfg(feature = "s3")]
     pub s3: S3Config,
     #[cfg(feature = "kafka")]
@@ -174,6 +370,7 @@ impl Default for Config {
                 log_level: "info".into(),
                 sampler: default_sampler(),
             },
+            discord: DiscordConfig::default(),
             #[cfg(feature = "s3")]
             s3: S3Config {
                 endpoint: "http://localhost:9000".into(),
@@ -248,6 +445,8 @@ impl Config {
         if self.server.port == 0 {
             return Err(figment::Error::from("server.port must be non-zero"));
         }
+
+        self.discord.validate()?;
 
         #[cfg(feature = "s3")]
         {
@@ -529,5 +728,112 @@ ssl_mode = "require"
         let mut config = Config::default();
         config.postgres.ssl_mode = "bogus".into();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn test_discord_disabled_by_default() {
+        let config = Config::default();
+        assert!(!config.discord.enabled);
+        assert_eq!(config.discord.outbound_topic, "discord-outbound");
+        assert_eq!(config.discord.digest_max_items, 20);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_discord_enabled_requires_secrets_and_allowlist() {
+        let mut config = Config::default();
+        config.discord.enabled = true;
+        assert!(
+            config.validate().is_err(),
+            "enabling discord without credentials must fail"
+        );
+
+        config.discord.bot_token = "token".into();
+        config.discord.application_id = "app".into();
+        config.discord.public_key = "key".into();
+        config.discord.guild_id = "guild".into();
+        config.discord.notification_channel_id = "channel".into();
+        assert!(config.validate().is_err(), "allowlist must be required");
+
+        config.discord.allowed_user_ids = vec!["42".into()];
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_discord_topic_validation() {
+        let mut config = Config::default();
+        config.discord.outbound_topic = "discord.outbound".into();
+        assert!(config.validate().is_err());
+
+        config.discord.outbound_topic = String::new();
+        assert!(config.validate().is_err());
+
+        config.discord.outbound_topic = "discord-outbound".into();
+        config.discord.digest_max_items = 0;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn test_discord_webhook_must_be_https_when_set() {
+        let mut config = Config::default();
+        config.discord.enabled = true;
+        config.discord.bot_token = "token".into();
+        config.discord.application_id = "app".into();
+        config.discord.public_key = "key".into();
+        config.discord.guild_id = "guild".into();
+        config.discord.notification_channel_id = "channel".into();
+        config.discord.allowed_role_ids = vec!["7".into()];
+        config.discord.webhook_url = Some("http://discord.com/api/webhooks/x".into());
+        assert!(config.validate().is_err());
+
+        config.discord.webhook_url = Some("https://discord.com/api/webhooks/x".into());
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_parse_id_list_handles_commas_and_whitespace() {
+        assert_eq!(parse_id_list("123, 456,,"), vec!["123", "456"]);
+        assert!(parse_id_list("  ").is_empty());
+    }
+
+    #[test]
+    fn test_discord_authorization() {
+        let mut config = DiscordConfig::default();
+        assert!(!config.is_authorized("1", &["2".into()]));
+
+        config.enabled = true;
+        config.allowed_user_ids = vec!["1".into()];
+        config.allowed_role_ids = vec!["2".into()];
+        assert!(config.is_authorized("1", &[]));
+        assert!(config.is_authorized("9", &["2".into()]));
+        assert!(!config.is_authorized("9", &["3".into()]));
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)]
+    fn test_discord_env_mapping() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("APP__DISCORD__ENABLED", "true");
+            jail.set_env("APP__DISCORD__BOT_TOKEN", "token");
+            jail.set_env("APP__DISCORD__APPLICATION_ID", "app");
+            jail.set_env("APP__DISCORD__PUBLIC_KEY", "key");
+            jail.set_env("APP__DISCORD__GUILD_ID", "guild");
+            jail.set_env("APP__DISCORD__NOTIFICATION_CHANNEL_ID", "channel");
+            jail.set_env("APP__DISCORD__ALLOWED_USER_IDS", "123, 456");
+            jail.set_env("APP__DISCORD__ALLOWED_ROLE_IDS", "789");
+
+            let config: Config = Figment::new()
+                .merge(Serialized::defaults(Config::default()))
+                .merge(Env::prefixed("APP__").split("__"))
+                .extract()?;
+
+            assert!(config.discord.enabled);
+            assert_eq!(config.discord.bot_token, "token");
+            assert_eq!(config.discord.allowed_user_ids, vec!["123", "456"]);
+            assert_eq!(config.discord.allowed_role_ids, vec!["789"]);
+            assert!(config.discord.is_authorized("456", &[]));
+            assert!(config.discord.validate().is_ok());
+            Ok(())
+        });
     }
 }
