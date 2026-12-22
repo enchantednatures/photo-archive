@@ -134,6 +134,63 @@ patches:
           - name: APP__KAFKA__BROKER_URL
             value: "photo-archive-kafka-kafka-bootstrap:9092"
           
+          # Discord integration (optional, disabled until the optional secret
+          # keys exist; see docs/DISCORD.md).
+          - name: APP__DISCORD__ENABLED
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-secrets"
+                key: discord-enabled
+                optional: true
+          - name: APP__DISCORD__BOT_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-secrets"
+                key: discord-bot-token
+                optional: true
+          - name: APP__DISCORD__APPLICATION_ID
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-secrets"
+                key: discord-application-id
+                optional: true
+          - name: APP__DISCORD__PUBLIC_KEY
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-secrets"
+                key: discord-public-key
+                optional: true
+          - name: APP__DISCORD__GUILD_ID
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-secrets"
+                key: discord-guild-id
+                optional: true
+          - name: APP__DISCORD__NOTIFICATION_CHANNEL_ID
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-secrets"
+                key: discord-notification-channel-id
+                optional: true
+          - name: APP__DISCORD__WEBHOOK_URL
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-secrets"
+                key: discord-webhook-url
+                optional: true
+          - name: APP__DISCORD__ALLOWED_USER_IDS
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-secrets"
+                key: discord-allowed-user-ids
+                optional: true
+          - name: APP__DISCORD__ALLOWED_ROLE_IDS
+            valueFrom:
+              secretKeyRef:
+                name: "photo-archive-secrets"
+                key: discord-allowed-role-ids
+                optional: true
+          
 
       
       

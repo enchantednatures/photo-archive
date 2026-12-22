@@ -132,6 +132,57 @@ export APP_ENV=development
 export APP__SHUTDOWN__TIMEOUT_SECS=30
 ```
 
+### Discord Integration Configuration
+
+Discord is disabled by default (`discord.enabled = false`) so local development
+and tests run without credentials. When enabled, all required fields fail-fast
+at startup if missing. Secrets live in the `photo-archive-secrets` Secret and
+are injected as `APP__DISCORD__*` environment variables.
+
+```bash
+# Enable the integration (requires every secret below)
+export APP__DISCORD__ENABLED=true
+
+# Discord application / bot credentials
+export APP__DISCORD__BOT_TOKEN=your-bot-token
+export APP__DISCORD__APPLICATION_ID=your-application-id
+export APP__DISCORD__PUBLIC_KEY=your-ed25519-public-key
+export APP__DISCORD__GUILD_ID=your-guild-id
+export APP__DISCORD__NOTIFICATION_CHANNEL_ID=your-channel-id
+
+# Optional webhook for notification-only deployments (must be https)
+export APP__DISCORD__WEBHOOK_URL=https://discord.com/api/webhooks/...
+
+# Comma-separated allowlists of Discord IDs allowed to run commands and approve actions
+export APP__DISCORD__ALLOWED_USER_IDS=111111111111111111,222222222222222222
+export APP__DISCORD__ALLOWED_ROLE_IDS=333333333333333333
+
+# Outbound delivery queue topic (no dots in topic names)
+export APP__DISCORD__OUTBOUND_TOPIC=discord-outbound
+
+# Digest controls (defaults: 60s / 20 items)
+export APP__DISCORD__DIGEST_WINDOW_SECS=60
+export APP__DISCORD__DIGEST_MAX_ITEMS=20
+```
+
+| TOML key (`[discord]`) | Environment variable | Required when enabled |
+| --- | --- | --- |
+| `enabled` | `APP__DISCORD__ENABLED` | — (default `false`) |
+| `bot_token` | `APP__DISCORD__BOT_TOKEN` | yes |
+| `application_id` | `APP__DISCORD__APPLICATION_ID` | yes |
+| `public_key` | `APP__DISCORD__PUBLIC_KEY` | yes |
+| `guild_id` | `APP__DISCORD__GUILD_ID` | yes |
+| `notification_channel_id` | `APP__DISCORD__NOTIFICATION_CHANNEL_ID` | yes |
+| `webhook_url` | `APP__DISCORD__WEBHOOK_URL` | no (must be `https://` if set) |
+| `outbound_topic` | `APP__DISCORD__OUTBOUND_TOPIC` | — (default `discord-outbound`) |
+| `allowed_user_ids` | `APP__DISCORD__ALLOWED_USER_IDS` | one allowlist required |
+| `allowed_role_ids` | `APP__DISCORD__ALLOWED_ROLE_IDS` | one allowlist required |
+| `digest_window_secs` | `APP__DISCORD__DIGEST_WINDOW_SECS` | — (default `60`) |
+| `digest_max_items` | `APP__DISCORD__DIGEST_MAX_ITEMS` | — (default `20`) |
+
+The allowlist variables accept either a comma-separated string (environment) or
+a TOML/JSON list. See `docs/DISCORD.md` for the integration architecture.
+
 ---
 
 ## Configuration Files
